@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from typing import ClassVar
 
-from haywire.api.workbench import RevealSignal
+from haywire.api.workbench import RevealSignal, Signal
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -34,3 +35,27 @@ class RevealDocsPage(RevealSignal):
 
     binding_id: str = field()
     line: int | None = None
+
+
+@dataclass(frozen=True, kw_only=True)
+class DocsCommentsChanged(Signal):
+    """The comment threads of a page changed: one started, answered, resolved, reopened or cleared.
+
+    Cross-session: every session's tab of the page draws its threads again, reading them from
+    ``DocsCommentsState``. ``DocsCommentsState`` publishes it after each change it writes.
+
+    Attributes:
+        path: The page whose threads changed, its path in the checkout, POSIX
+            (``docs/collaboration/workflow.md``), as ``RevealDocsPage`` names it.
+
+    Example::
+
+        @react_on(DocsCommentsChanged)
+        def _on_comments(self, context: SessionContext, event: DocsCommentsChanged) -> None:
+            if event.path == self.path:
+                self._draw_threads()
+    """
+
+    cross_session: ClassVar[bool] = True
+
+    path: str

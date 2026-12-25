@@ -26,6 +26,8 @@ FRONT_MATTER = re.compile(r"\A---\n.*?\n---\n", re.S)
 _ADMONITION = re.compile(r"^\s*(!!!|\?\?\?\+?) ")
 _SNIPPET = re.compile(r"""^\s*-+8<-+\s+(["'])(?P<target>[^"']+)\1\s*$""")
 """A one-line ``--8<-- "file:section"`` of ``pymdownx.snippets``; ``;--8<--`` is escaped."""
+_ATTR_LIST = re.compile(r"\s*\{[^}]*\}\s*$")
+"""An ``attr_list`` at the end of a heading (``## Rules {#rules}``), which the page does not show."""
 
 
 @dataclass(frozen=True)
@@ -64,10 +66,49 @@ class Block:
     mermaid: str | None = None
 
 
+@dataclass(frozen=True)
+class Heading:
+    """A heading at the top level of a page, where the block map finds its blocks.
+
+    Attributes:
+        start: Its first line in the file, 1-based, front matter counted.
+        end: Its last line: ``start``, or the underline of a setext heading.
+        level: 1 for ``#``, 2 for ``##``, and so on.
+        text: Its text as written, without the ``#`` marks and an attribute list.
+    """
+
+    start: int
+    end: int
+    level: int
+    text: str
+
+
 def body_start(text: str) -> int:
     """Return how many lines of ``text`` its front matter takes, 0 for none."""
     front = FRONT_MATTER.match(text)
     return text[: front.end()].count("\n") if front else 0
+
+
+def outline(text: str) -> list[Heading]:
+    """Return the headings at the top level of a page's ``text``, in order.
+
+    A heading inside a quote, a list or an admonition is not one of them: it starts no
+    chapter of the page.
+
+    Args:
+        text: The whole file, front matter included; front matter holds no heading.
+    """
+    offset = body_start(text)
+    body = "\n".join(text.splitlines()[offset:])
+    tokens = MarkdownIt("commonmark").enable("table").parse(body)
+    headings = []
+    for index, token in enumerate(tokens):
+        if token.type != "heading_open" or token.level != 0 or token.map is None:
+            continue
+        start, end = token.map
+        title = _ATTR_LIST.sub("", tokens[index + 1].content).strip()
+        headings.append(Heading(offset + start + 1, offset + end, int(token.tag[1:]), title))
+    return headings
 
 
 def split_blocks(text: str) -> list[Block]:

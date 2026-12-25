@@ -8,11 +8,29 @@ from typing import TYPE_CHECKING, Any
 
 from nicegui import ui
 
-from haybale_docs_review.docsite.blocks import Snippet
+from haybale_docs_review.docsite.anchors import (
+    Anchor,
+    AnchorKind,
+    block_anchor,
+    chapter_anchor,
+    chapter_of,
+    selection_anchor,
+)
+from haybale_docs_review.docsite.blocks import Block, Snippet
 from haybale_docs_review.docsite.page import Page, RenderedBlock
 from haybale_docs_review.editors.page_style import PAGE_CLASS, PAGE_CSS
-from haybale_docs_review.signals import RevealDocsPage
+from haybale_docs_review.editors.page_threads import (
+    KEEP_SELECTION,
+    SEND_SELECTION,
+    Draft,
+    ThreadActions,
+    draw_composer,
+    draw_thread,
+)
+from haybale_docs_review.signals import DocsCommentsChanged, RevealDocsPage
+from haybale_docs_review.states.docs_comments_state import CommentsUnreadable, DocsCommentsState, Placement
 from haybale_docs_review.states.docs_site_state import DocsSiteState, SiteUnreadable
+from haywire.api import Refusal
 from haywire.api.workbench import (
     BaseEditor,
     EditorWrapper,
@@ -58,7 +76,7 @@ comes back to the editor, which opens it in its own tab."""
     opens=OpenBehavior.ON_PAYLOAD,
     description=(
         "A page of this checkout's docs site, rendered as the site renders it, block by block,"
-        " each block with its source lines."
+        " each block with its source lines and the comment threads on it."
     ),
 )
 class DocsPageEditor(BaseEditor):
@@ -69,6 +87,12 @@ class DocsPageEditor(BaseEditor):
     tab, at the heading it names; a link to the web opens in a new browser tab. A block
     that embeds code from a file (`--8<--`) shows the line that embeds it; click the file
     to open it in the Code Editor.
+
+    **Comments.** Hover a block and click its comment button to comment on the block, on
+    the chapter it is in, or on text you selected inside it first. Threads sit beside the
+    block they point at; reply to them or resolve them there. A thread whose text and
+    heading are gone from the page is listed at the top as outdated. Resolved threads are
+    hidden until you show them from the toolbar, which also clears them.
     """
 
     def __init__(self, wrapper: EditorWrapper) -> None:
@@ -76,6 +100,14 @@ class DocsPageEditor(BaseEditor):
         self._context: SessionContext | None = None
         self._rows: dict[int, Element] = {}
         self._page: Page | None = None
+        self._root: Element | None = None
+        self._toolbar: Element | None = None
+        self._outdated: Element | None = None
+        self._threads: dict[int, Element] = {}
+        self._composers: dict[int, Element] = {}
+        self._draft: Draft | None = None
+        self._actions = ThreadActions(reply=self._reply, resolve=self._resolve, reopen=self._reopen)
+        self._show_resolved = False
 
     @property
     def path(self) -> str | None:
@@ -110,6 +142,12 @@ class DocsPageEditor(BaseEditor):
         if line is not None:
             self._scroll_to(line)
 
+    @react_on(DocsCommentsChanged)
+    def _on_comments_changed(self, context: SessionContext, event: DocsCommentsChanged) -> None:
+        """Draw this page's threads again, not its blocks, so the tab keeps its scroll."""
+        if event.path == self.path and self._page is not None:
+            self._draw_threads()
+
     @redraw_on(SessionContext.active_workbench_theme_key)
     def _on_theme(self, context: SessionContext, event: Signal) -> None:
         """Redraw so diagrams take the new theme's colours."""
@@ -122,17 +160,19 @@ class DocsPageEditor(BaseEditor):
 
     def draw(self, context: SessionContext, container: Element) -> None:
         self._context = context
-        self._rows = {}
-        self._page = None
+        self._rows, self._threads, self._composers = {}, {}, {}
+        self._page = self._root = self._toolbar = self._outdated = None
         path = self.path
         site = context.app_data.get(DocsSiteState)
         with container:
-            with ui.column().classes("w-full h-full gap-0"):
+            with ui.column().classes("w-full h-full gap-0") as root:
+                self._root = root
                 with hui.editor_toolbar():
                     ui.icon(hui.icon.library_component, size="14px").classes("hw-text-dim")
                     hui.fitted_path(Path(path) if path else None, text="No page").classes(
                         "hw-hint font-mono flex-1"
                     )
+                    self._toolbar = ui.row().classes("items-center no-wrap gap-1")
                 if site is None or path is None:
                     hui.empty_state("The docs review is not enabled", icon=hui.icon.library_docs)
                     return
@@ -148,6 +188,7 @@ class DocsPageEditor(BaseEditor):
                     return
                 self._page = page
                 self._draw_page(context, site, page)
+        self._draw_threads()
         line = site.take_line(context.session_id, page.path)
         if line is not None:
             self._scroll_to(line)
@@ -160,9 +201,10 @@ class DocsPageEditor(BaseEditor):
             .classes("flex-1 w-full")
             .props('content-style="width: 100%" content-active-style="width: 100%"')
         ):
-            column = ui.column().classes(f"w-full gap-0 p-3 {PAGE_CLASS}").style("max-width: 60rem")
+            column = ui.column().classes(f"w-full gap-0 p-3 {PAGE_CLASS}").style("max-width: 79rem")
             column.on("click", self._on_link, js_handler=LINK_HANDLER).mark(f"docs-page-{page.path}")
             with column:
+                self._outdated = ui.column().classes("w-full gap-1 hw-docs-outdated")
                 for rendered in page.blocks:
                     self._rows[rendered.block.start] = self._draw_block(site, rendered, dark)
 
@@ -170,10 +212,16 @@ class DocsPageEditor(BaseEditor):
         block = rendered.block
         row = ui.row().classes("w-full no-wrap gap-0 hw-docs-block").mark(f"docs-block-{block.start}")
         with row:
-            ui.label(str(block.start)).classes("hw-docs-gutter").tooltip(
-                f"Lines {block.start}–{block.end}"
-            ).mark(f"docs-lines-{block.start}-{block.end}")
-            with ui.column().classes("flex-1 min-w-0 gap-0"):
+            with ui.column().classes("hw-docs-gutter items-end gap-0"):
+                ui.label(str(block.start)).tooltip(f"Lines {block.start}–{block.end}").mark(
+                    f"docs-lines-{block.start}-{block.end}"
+                )
+                hui.icon_action(hui.icon.message, tooltip="Comment").classes("hw-docs-comment").on(
+                    "mousedown", js_handler=KEEP_SELECTION
+                ).on(
+                    "click", lambda e, b=block: self._open_draft(b, e.args), js_handler=SEND_SELECTION
+                ).mark(f"docs-comment-{block.start}")
+            with ui.column().classes("flex-1 min-w-0 gap-0 hw-docs-body"):
                 if rendered.error is not None:
                     hui.error_label(rendered.error).mark("docs-block-error")
                 elif block.mermaid is not None:
@@ -184,6 +232,9 @@ class DocsPageEditor(BaseEditor):
                     ui.html(rendered.html).classes("hw-doc w-full")
                 for snippet, file in zip(block.snippets, rendered.snippet_files, strict=True):
                     self._draw_snippet(site, snippet, file)
+            with ui.column().classes("hw-docs-side gap-1"):
+                self._threads[block.start] = ui.column().classes("w-full gap-1")
+                self._composers[block.start] = ui.column().classes("w-full gap-1")
         return row
 
     def _draw_snippet(self, site: DocsSiteState, snippet: Snippet, file: Path | None) -> None:
@@ -241,7 +292,175 @@ class DocsPageEditor(BaseEditor):
             # No browser holds the page (a test's simulated page): there is nothing to scroll.
             logger.debug("Docs review: no browser to scroll to line %d", line, exc_info=True)
 
+    # -- comments --------------------------------------------------------------
+
+    def _comments(self) -> DocsCommentsState | None:
+        return self._context.app_data.get(DocsCommentsState) if self._context is not None else None
+
+    def _draw_threads(self) -> None:
+        """Draw the page's threads beside their blocks, the outdated ones at the top, and the toolbar's controls."""
+        page, comments = self._page, self._comments()
+        if page is None or self._outdated is None or self._toolbar is None or comments is None:
+            return
+        for slot in (self._outdated, self._toolbar, *self._threads.values()):
+            slot.clear()
+        try:
+            placements = comments.placements(page)
+        except CommentsUnreadable as exc:
+            with self._outdated:
+                hui.error_label(str(exc)).mark("docs-comments-unreadable")
+            return
+        resolved = sum(1 for placement in placements if not placement.thread.is_open)
+        self._draw_toolbar(resolved)
+        shown = [p for p in placements if p.thread.is_open or self._show_resolved]
+        outdated = [placement for placement in shown if placement.outdated]
+        if outdated:
+            with self._outdated:
+                with ui.row().classes("items-center no-wrap gap-1").mark("docs-outdated"):
+                    ui.icon(hui.icon.warning, size="14px").classes("hw-docs-moved")
+                    hui.section_label(f"Outdated ({len(outdated)})")
+                with ui.column().classes("w-full gap-1").style("max-width: 24rem"):
+                    for placement in outdated:
+                        draw_thread(placement, self._actions)
+        for placement in shown:
+            if not placement.outdated:
+                with self._threads[self._block_of(page, placement)]:
+                    draw_thread(placement, self._actions)
+
+    @staticmethod
+    def _block_of(page: Page, placement: Placement) -> int:
+        """The first line of the block a placed thread sits beside: the one holding its first line."""
+        rendered = page.block_at(placement.start) or page.blocks[-1]
+        return rendered.block.start
+
+    def _draw_toolbar(self, resolved: int) -> None:
+        if self._toolbar is None or not resolved:
+            return
+        with self._toolbar:
+            shown = self._show_resolved
+            hui.icon_action(
+                hui.icon.shown if shown else hui.icon.hidden,
+                tooltip=f"{'Hide' if shown else 'Show'} the {resolved} resolved threads",
+                on_click=self._toggle_resolved,
+            ).mark("docs-resolved-toggle")
+            hui.hint(f"{resolved} resolved")
+            hui.icon_action(
+                hui.icon.clear, tooltip="Clear the resolved threads", on_click=self._ask_clear
+            ).mark("docs-clear-resolved")
+
+    def _toggle_resolved(self) -> None:
+        self._show_resolved = not self._show_resolved
+        self._draw_threads()
+
+    def _open_draft(self, block: Block, args: Any) -> None:
+        """Open the composer on ``block``, on the text selected inside it when there is some."""
+        page = self._page
+        if page is None or self._comments() is None:
+            return
+        selected = args[0] if isinstance(args, list) and args else args
+        selected = selected if isinstance(selected, str) else ""
+        options: dict[AnchorKind, Anchor] = {}
+        selection = selection_anchor(page, block, selected)
+        if selection is not None:
+            options["selection"] = selection
+        options["block"] = block_anchor(page, block)
+        heading = chapter_of(page, block.start)
+        if heading is not None:
+            options["chapter"] = chapter_anchor(page, heading)
+        before = self._draft
+        kind: AnchorKind = "selection" if selection is not None else "block"
+        self._draft = Draft(
+            block.start,
+            options,
+            kind,
+            before.text if before else "",
+            bool(selected.strip()) and not selection,
+        )
+        if before is not None and before.block != block.start:
+            self._composers[before.block].clear()
+        self._draw_composer()
+
+    def _draw_composer(self) -> None:
+        draft = self._draft
+        if draft is None:
+            return
+        slot = self._composers[draft.block]
+        slot.clear()
+        with slot:
+            draw_composer(draft, choose=self._choose, post=self._post, cancel=self._cancel)
+
+    def _choose(self, kind: AnchorKind) -> None:
+        if self._draft is not None:
+            self._draft.kind = kind
+            self._draw_composer()
+
+    def _cancel(self) -> None:
+        if self._draft is not None:
+            self._composers[self._draft.block].clear()
+            self._draft = None
+
+    def _post(self) -> None:
+        draft, page, comments = self._draft, self._page, self._comments()
+        if draft is None or page is None or comments is None or self._context is None:
+            return
+        name = self._context.principal
+        if self._act(lambda: comments.start(page.path, draft.anchor, draft.text, name=name)):
+            self._cancel()
+            self._draw_threads()
+
+    def _reply(self, thread_id: str) -> None:
+        comments = self._comments()
+        if comments is None or self._context is None:
+            return
+        text, name = self._actions.replies.get(thread_id, ""), self._context.principal
+        if self._act(lambda: comments.reply(thread_id, text, name=name)):
+            self._actions.replies.pop(thread_id, None)
+            self._draw_threads()
+
+    def _resolve(self, thread_id: str) -> None:
+        comments = self._comments()
+        if comments is not None and self._context is not None:
+            name = self._context.principal
+            self._act(lambda: comments.resolve(thread_id, name=name))
+            self._draw_threads()
+
+    def _reopen(self, thread_id: str) -> None:
+        comments = self._comments()
+        if comments is not None:
+            self._act(lambda: comments.reopen(thread_id))
+            self._draw_threads()
+
+    def _ask_clear(self) -> None:
+        if self._root is None or self._page is None:
+            return
+        with self._root, ui.dialog() as dialog, hui.dialog_card():
+            hui.heading("Clear the resolved threads of this page?")
+            hui.hint("They are removed from the comments file.")
+
+            def clear() -> None:
+                dialog.close()
+                comments, page = self._comments(), self._page
+                if comments is not None and page is not None:
+                    self._act(lambda: comments.clear_resolved(page.path))
+                    self._draw_threads()
+
+            hui.dialog_actions(on_confirm=clear, on_cancel=dialog.close, confirm_label="Clear").mark(
+                "docs-clear-confirm"
+            )
+        dialog.open()
+
+    def _act(self, change: Any) -> bool:
+        """Run a change of the comments; show why when it is refused, and return whether it ran."""
+        try:
+            change()
+        except Refusal as exc:
+            # CommentsUnreadable is a Refusal: the error at the top of the page says the same.
+            ui.notify(exc.message, type="warning")
+            return False
+        return True
+
     def cleanup(self) -> None:
         self._context = None
-        self._rows = {}
-        self._page = None
+        self._rows, self._threads, self._composers = {}, {}, {}
+        self._page = self._root = self._toolbar = self._outdated = None
+        self._draft = None

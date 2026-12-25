@@ -15,12 +15,14 @@ from nicegui import ui
 from nicegui.testing import User
 from nicegui.testing.user_simulation import user_simulation
 
+from haybale_docs_review.docsite.anchors import Anchor
 from haybale_docs_review.editors.docs_menu_editor import DocsMenuEditor
 from haybale_docs_review.editors.docs_page_editor import DocsPageEditor
-from haybale_docs_review.signals import RevealDocsPage
+from haybale_docs_review.signals import DocsCommentsChanged, RevealDocsPage
+from haybale_docs_review.states.docs_comments_state import DocsCommentsState
 from haybale_docs_review.states.docs_site_state import DocsSiteState
 from haywire.api.workbench import AccessTier, OpenBehavior, RevealSource, SlotName
-from haywire.core.session.handlers import discover_reveal_handlers
+from haywire.core.session.handlers import discover_handlers, discover_reveal_handlers
 
 pytestmark = [pytest.mark.unit, pytest.mark.timeout(60)]
 
@@ -49,9 +51,13 @@ class Session:
 class Context:
     """The parts of a session context the docs editors read and write."""
 
-    def __init__(self, state: DocsSiteState) -> None:
-        self.app_data = {DocsSiteState: state}
+    def __init__(self, state: DocsSiteState, comments: DocsCommentsState | None = None) -> None:
+        self.app_data: dict[type, Any] = {
+            DocsSiteState: state,
+            DocsCommentsState: comments or DocsCommentsState(),
+        }
         self.session_id = "session-1"
+        self.principal: str | None = None
         self.session = Session()
         self.active_file: Path | None = None
         self.active_workbench_theme_key = "dark"
@@ -86,6 +92,21 @@ async def draw(user: User, cls: type, context: Context, binding_id: str | None =
 
     await user.open("/")
     return drawn[0]
+
+
+def deliver(editor: Any, context: Context, signal: Any) -> None:
+    """Hand ``signal`` to the editor's handlers, as the studio's session bus does."""
+    for binding in discover_handlers(type(editor)).get(type(signal), []):
+        getattr(editor, binding.method_name)(context, signal)
+        if binding.kind == "redraw_on":
+            editor.wrapper.redraw()
+
+
+def inside(user: User, marker: str, container: str) -> bool:
+    """Whether the one element marked ``marker`` is drawn inside the one marked ``container``."""
+    (outer,) = user.find(marker=container).elements
+    (element,) = user.find(marker=marker).elements
+    return element in outer.descendants()
 
 
 def reveal(context: Context, signal: RevealDocsPage) -> bool:
@@ -226,3 +247,183 @@ def test_the_reveal_claims_a_page_of_the_checkout_and_marks_it_shown(
 def test_the_reveal_leaves_anything_but_a_page_of_the_checkout(context: Context, path: str) -> None:
     assert not reveal(context, RevealDocsPage(binding_id=path))
     assert context.active_file is None
+
+
+PAGE = "docs/guide/page.md"
+QUOTES = Anchor("block", 10, 12, "> A quote.\n\n> A second quote.", ("The page",))
+"""The fixture page's two quotes, one block on lines 10–12."""
+
+
+def comments_of(context: Context) -> DocsCommentsState:
+    return context.app_data[DocsCommentsState]
+
+
+@pytest.mark.anyio
+async def test_a_comment_on_a_block_sits_beside_it(user: User, context: Context) -> None:
+    await draw(user, DocsPageEditor, context, PAGE)
+
+    user.find(marker="docs-comment-10").trigger("click", "")
+    user.find(marker="docs-draft-text").type("Two quotes?")
+    user.find(marker="docs-draft-post").click()
+
+    (thread,) = comments_of(context).threads(PAGE)
+    assert (thread.anchor, thread.comments[0].text) == (QUOTES, "Two quotes?")
+    await user.should_see(marker=f"docs-thread-{thread.id}")
+    assert inside(user, f"docs-thread-{thread.id}", "docs-block-10")
+    await user.should_not_see(marker="docs-draft")
+
+
+@pytest.mark.anyio
+async def test_a_comment_on_text_selected_in_a_block_anchors_to_that_text(
+    user: User, context: Context
+) -> None:
+    await draw(user, DocsPageEditor, context, PAGE)
+
+    user.find(marker="docs-comment-10").trigger("click", "A second quote")
+    user.find(marker="docs-draft-text").type("Why?")
+    user.find(marker="docs-draft-post").click()
+
+    (thread,) = comments_of(context).threads(PAGE)
+    assert thread.anchor == Anchor("selection", 12, 12, "A second quote", ("The page",))
+    assert inside(user, f"docs-thread-{thread.id}", "docs-block-10")
+
+
+@pytest.mark.anyio
+async def test_text_selected_across_markup_leaves_the_block_to_comment_on(
+    user: User, context: Context
+) -> None:
+    """The quote mark ``>`` sits between the two quotes in the source, not in the rendered text."""
+    await draw(user, DocsPageEditor, context, PAGE)
+
+    user.find(marker="docs-comment-10").trigger("click", "A quote. A second")
+
+    await user.should_see(marker="docs-draft-selection-lost")
+    await user.should_not_see(marker="docs-draft-kind-selection")
+
+
+@pytest.mark.anyio
+async def test_a_comment_on_a_chapter_sits_beside_its_heading(user: User, context: Context) -> None:
+    """The table on lines 20–22 is in the chapter of ``## Second part``, line 18, to the end (36)."""
+    await draw(user, DocsPageEditor, context, PAGE)
+
+    user.find(marker="docs-comment-20").trigger("click", "")
+    user.find(marker="docs-draft-kind-chapter").click()
+    user.find(marker="docs-draft-text").type("Split it?")
+    user.find(marker="docs-draft-post").click()
+
+    (thread,) = comments_of(context).threads(PAGE)
+    assert thread.anchor == Anchor("chapter", 18, 36, "## Second part", ("The page", "Second part"))
+    assert inside(user, f"docs-thread-{thread.id}", "docs-block-18")
+
+
+@pytest.mark.anyio
+async def test_cancel_closes_the_composer_and_posts_nothing(user: User, context: Context) -> None:
+    await draw(user, DocsPageEditor, context, PAGE)
+
+    user.find(marker="docs-comment-10").trigger("click", "")
+    user.find(marker="docs-draft-cancel").click()
+
+    await user.should_not_see(marker="docs-draft")
+    assert comments_of(context).threads() == []
+
+
+@pytest.mark.anyio
+async def test_a_reply_joins_its_thread(user: User, context: Context) -> None:
+    thread = comments_of(context).start(PAGE, QUOTES, "Two quotes?")
+    await draw(user, DocsPageEditor, context, PAGE)
+
+    user.find(marker=f"docs-reply-{thread.id}").type("On purpose.")
+    user.find(marker=f"docs-reply-post-{thread.id}").click()
+
+    (read,) = comments_of(context).threads(PAGE)
+    assert [comment.text for comment in read.comments] == ["Two quotes?", "On purpose."]
+
+
+@pytest.mark.anyio
+async def test_a_resolved_thread_is_hidden_until_the_toolbar_shows_it(user: User, context: Context) -> None:
+    thread = comments_of(context).start(PAGE, QUOTES, "Two quotes?")
+    await draw(user, DocsPageEditor, context, PAGE)
+
+    user.find(marker=f"docs-resolve-{thread.id}").click()
+
+    assert not comments_of(context).thread(thread.id).is_open
+    await user.should_not_see(marker=f"docs-thread-{thread.id}")
+    user.find(marker="docs-resolved-toggle").click()
+    await user.should_see(marker=f"docs-reopen-{thread.id}")
+
+
+@pytest.mark.anyio
+async def test_clearing_asks_first_then_removes_the_resolved_threads(user: User, context: Context) -> None:
+    comments = comments_of(context)
+    comments.resolve(comments.start(PAGE, QUOTES, "Two quotes?").id)
+    await draw(user, DocsPageEditor, context, PAGE)
+
+    user.find(marker="docs-clear-resolved").click()
+    assert comments.threads(PAGE) != []
+    user.find(marker="docs-clear-confirm").click()
+
+    assert comments.threads(PAGE) == []
+    await user.should_not_see(marker="docs-clear-resolved")
+
+
+@pytest.mark.anyio
+async def test_an_outdated_thread_is_listed_above_the_blocks(user: User, context: Context) -> None:
+    thread = comments_of(context).start(PAGE, Anchor("block", 40, 41, "Gone text", ("Gone heading",)), "Old")
+
+    await draw(user, DocsPageEditor, context, PAGE)
+
+    await user.should_see(marker="docs-outdated")
+    assert not any(
+        inside(user, f"docs-thread-{thread.id}", marker)
+        for marker in ("docs-block-1", "docs-block-10", "docs-block-35")
+    )
+
+
+@pytest.mark.anyio
+async def test_a_thread_whose_text_changed_sits_at_its_chapter_marked(
+    user: User, context: Context, checkout: Path
+) -> None:
+    thread = comments_of(context).start(
+        PAGE, Anchor("block", 20, 22, "| gone |", ("The page", "Second part")), "?"
+    )
+
+    await draw(user, DocsPageEditor, context, PAGE)
+
+    await user.should_see(marker=f"docs-moved-{thread.id}")
+    assert inside(user, f"docs-thread-{thread.id}", "docs-block-18")
+
+
+@pytest.mark.anyio
+async def test_another_sessions_comment_appears_and_the_blocks_stay(user: User, context: Context) -> None:
+    """The blocks are not drawn again, so the tab keeps its scroll while threads come and go."""
+    editor = await draw(user, DocsPageEditor, context, PAGE)
+    (block,) = user.find(marker="docs-block-10").elements
+
+    thread = comments_of(context).start(PAGE, QUOTES, "From another session")
+    deliver(editor, context, DocsCommentsChanged(path=PAGE))
+
+    await user.should_see(marker=f"docs-thread-{thread.id}")
+    assert user.find(marker="docs-block-10").elements == {block}
+
+
+@pytest.mark.anyio
+async def test_a_change_on_another_page_draws_nothing(user: User, context: Context) -> None:
+    editor = await draw(user, DocsPageEditor, context, PAGE)
+
+    thread = comments_of(context).start(PAGE, QUOTES, "Not announced for this page")
+    deliver(editor, context, DocsCommentsChanged(path="docs/index.md"))
+
+    await user.should_not_see(marker=f"docs-thread-{thread.id}")
+
+
+@pytest.mark.anyio
+async def test_an_unreadable_comments_file_shows_its_error_above_the_page(
+    user: User, context: Context, checkout: Path
+) -> None:
+    (checkout / ".haywire").mkdir(exist_ok=True)
+    (checkout / ".haywire" / "docs-review-comments.json").write_text("{not json", encoding="utf-8")
+
+    await draw(user, DocsPageEditor, context, PAGE)
+
+    await user.should_see(marker="docs-comments-unreadable")
+    await user.should_see(marker="docs-block-10")

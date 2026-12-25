@@ -2,7 +2,8 @@
 
 ``hw-doc`` (the studio's style for rendered Markdown) sets text, headings, code and inline
 code; this adds what the site's extensions emit and ``ui.markdown`` never does: admonitions,
-``details``, tables, task lists, heading permalinks and the block gutter. Scoped under
+``details``, tables, task lists, heading permalinks; and the block gutter with its comment
+button, the threads beside the blocks and the outdated ones above them. Scoped under
 ``.hw-docs-page``, the page editor's own class, written twice: the shell colours every element
 of an editor's area with ``.hw-panel *:not(.hw-cm-isolate):not(.hw-cm-isolate *)``, specificity
 (0,3,0), so a colour set here must weigh more than that, and on the elements themselves, since
@@ -44,10 +45,34 @@ PAGE_CSS = f"""
 {_SCOPE} .hw-docs-block:hover {{ background: var(--hw-bg-hover); }}
 {_SCOPE} .hw-docs-block .hw-docs-gutter {{
   width: 3.5em; flex-shrink: 0; padding: 0.55em 0.75em 0 0; text-align: right;
-  font-family: var(--hw-font-mono, monospace); font-size: 11px; color: var(--hw-text-dim);
-  user-select: none;
+  font-family: var(--hw-font-mono, monospace); font-size: 11px; user-select: none;
 }}
-{_SCOPE} .hw-docs-block:hover .hw-docs-gutter {{ color: var(--hw-text-muted); }}
+{_SCOPE} .hw-docs-block .hw-docs-gutter, {_SCOPE} .hw-docs-block .hw-docs-gutter * {{ color: var(--hw-text-dim); }}
+{_SCOPE} .hw-docs-block:hover .hw-docs-gutter, {_SCOPE} .hw-docs-block:hover .hw-docs-gutter * {{
+  color: var(--hw-text-muted);
+}}
+/* The comment button: quiet until its block is hovered or it has the keyboard's focus. */
+{_SCOPE} .hw-docs-block .hw-docs-comment {{ visibility: hidden; margin-top: 2px; }}
+{_SCOPE} .hw-docs-block:hover .hw-docs-comment,
+{_SCOPE} .hw-docs-block .hw-docs-comment:focus-visible {{ visibility: visible; }}
+{_SCOPE} .hw-docs-block .hw-docs-side {{ width: 18rem; flex-shrink: 0; padding: 2px 0 2px 0.75rem; }}
+{_SCOPE} .hw-docs-outdated {{ padding-left: 3.5em; }}
+{_SCOPE} .hw-docs-outdated:not(:empty) {{ margin-bottom: 0.75rem; }}
+{_SCOPE} .hw-docs-thread {{
+  padding: 4px 8px; border: 1px solid var(--hw-border); border-radius: 4px;
+  background: var(--hw-bg-surface);
+}}
+{_SCOPE} .hw-docs-thread.hw-docs-thread-resolved {{ border-style: dashed; opacity: 0.75; }}
+{_SCOPE} .hw-docs-thread .hw-docs-quote {{
+  padding-left: 6px; border-left: 2px solid var(--hw-accent); font-size: 11px; white-space: pre-wrap;
+  overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 4; -webkit-box-orient: vertical;
+  overflow: hidden;
+}}
+{_SCOPE} .hw-docs-thread .hw-docs-quote {{ color: var(--hw-text-muted); }}
+{_SCOPE} .hw-docs-thread .hw-docs-comment-text {{
+  font-size: 12px; white-space: pre-wrap; overflow-wrap: anywhere;
+}}
+{_SCOPE} .hw-docs-thread .hw-docs-moved, {_SCOPE} .hw-docs-outdated .hw-docs-moved {{ color: var(--hw-warning); }}
 {_SCOPE} .hw-doc h1 {{ font-size: 18px; }}
 {_SCOPE} .hw-doc h2 {{ font-size: 15px; }}
 {_SCOPE} .hw-doc table {{ border-collapse: collapse; margin: 0.5em 0; display: block; overflow-x: auto; }}
