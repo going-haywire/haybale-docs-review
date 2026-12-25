@@ -1,0 +1,99 @@
+"""The docs page's styles: what the site's renderer adds to ``hw-doc``, from theme tokens only.
+
+``hw-doc`` (the studio's style for rendered Markdown) sets text, headings, code and inline
+code; this adds what the site's extensions emit and ``ui.markdown`` never does: admonitions,
+``details``, tables, task lists, heading permalinks and the block gutter. Scoped under
+``.hw-docs-page``, the page editor's own class, written twice: the shell colours every element
+of an editor's area with ``.hw-panel *:not(.hw-cm-isolate):not(.hw-cm-isolate *)``, specificity
+(0,3,0), so a colour set here must weigh more than that, and on the elements themselves, since
+that rule beats any colour they would inherit.
+"""
+
+from __future__ import annotations
+
+PAGE_CLASS = "hw-docs-page"
+_SCOPE = f".{PAGE_CLASS}.{PAGE_CLASS}"
+
+_ADMONITION_TONES = {
+    "note": "--hw-info",
+    "info": "--hw-info",
+    "abstract": "--hw-info",
+    "tip": "--hw-positive",
+    "success": "--hw-positive",
+    "question": "--hw-info",
+    "warning": "--hw-warning",
+    "failure": "--hw-danger",
+    "danger": "--hw-danger",
+    "bug": "--hw-danger",
+    "example": "--hw-accent",
+    "quote": "--hw-text-muted",
+}
+
+
+def _tones() -> str:
+    rules = []
+    for kind, token in _ADMONITION_TONES.items():
+        rules.append(
+            f"{_SCOPE} .admonition.{kind}, {_SCOPE} details.{kind} {{ border-left-color: var({token}); }}"
+        )
+    return "\n".join(rules)
+
+
+PAGE_CSS = f"""
+{_SCOPE} .hw-docs-block {{ padding: 2px 0; border-radius: 3px; }}
+{_SCOPE} .hw-docs-block:hover {{ background: var(--hw-bg-hover); }}
+{_SCOPE} .hw-docs-block .hw-docs-gutter {{
+  width: 3.5em; flex-shrink: 0; padding: 0.55em 0.75em 0 0; text-align: right;
+  font-family: var(--hw-font-mono, monospace); font-size: 11px; color: var(--hw-text-dim);
+  user-select: none;
+}}
+{_SCOPE} .hw-docs-block:hover .hw-docs-gutter {{ color: var(--hw-text-muted); }}
+{_SCOPE} .hw-doc h1 {{ font-size: 18px; }}
+{_SCOPE} .hw-doc h2 {{ font-size: 15px; }}
+{_SCOPE} .hw-doc table {{ border-collapse: collapse; margin: 0.5em 0; display: block; overflow-x: auto; }}
+{_SCOPE} .hw-doc th, {_SCOPE} .hw-doc td {{
+  border: 1px solid var(--hw-border); padding: 3px 8px; text-align: left; vertical-align: top;
+}}
+{_SCOPE} .hw-doc th {{ background: var(--hw-bg-surface); font-weight: 600; }}
+{_SCOPE} .hw-doc blockquote {{
+  margin: 0.5em 0; padding: 0 0 0 0.8em; border-left: 3px solid var(--hw-border-strong);
+}}
+{_SCOPE} .hw-doc blockquote, {_SCOPE} .hw-doc blockquote * {{ color: var(--hw-text-muted); }}
+{_SCOPE} .hw-doc .admonition, {_SCOPE} .hw-doc details {{
+  margin: 0.6em 0; padding: 4px 10px; border: 1px solid var(--hw-border);
+  border-left: 3px solid var(--hw-info); border-radius: 4px; background: var(--hw-bg-surface);
+}}
+{_SCOPE} .hw-doc .admonition-title, {_SCOPE} .hw-doc details > summary {{
+  margin: 0.2em 0; font-weight: 600;
+}}
+{_SCOPE} .hw-doc details > summary {{ cursor: pointer; }}
+{_tones()}
+{_SCOPE} .hw-doc ul.task-list {{ list-style: none; padding-left: 1.2em; }}
+{_SCOPE} .hw-doc .task-list-control input {{ margin-right: 0.4em; }}
+{_SCOPE} .hw-doc dt {{ font-weight: 600; }}
+{_SCOPE} .hw-doc dd {{ margin: 0 0 0.4em 1.2em; }}
+{_SCOPE} .hw-doc img {{ max-width: 100%; }}
+{_SCOPE} .hw-docs-block .hw-docs-snippet {{
+  font-family: var(--hw-font-mono, monospace); font-size: 11px; margin: -0.2em 0 0.4em;
+}}
+{_SCOPE} .hw-docs-block .hw-docs-snippet, {_SCOPE} .hw-docs-block .hw-docs-snippet * {{
+  color: var(--hw-text-muted);
+}}
+/* Links last: one in a quote keeps the link's colour (same weight, later rule). */
+{_SCOPE} .hw-doc a, {_SCOPE} .hw-docs-block .hw-docs-snippet .hw-docs-source {{
+  color: var(--hw-accent); cursor: pointer;
+  text-decoration: underline; text-underline-offset: 2px;
+  text-decoration-color: color-mix(in srgb, var(--hw-accent) 45%, transparent);
+}}
+{_SCOPE} .hw-doc a:hover, {_SCOPE} .hw-docs-block .hw-docs-snippet .hw-docs-source:hover {{
+  color: var(--hw-accent-hover); text-decoration-color: currentColor;
+}}
+{_SCOPE} .hw-doc a code {{ color: inherit; }}
+{_SCOPE} .hw-doc a.headerlink {{
+  margin-left: 0.4em; color: var(--hw-text-dim); text-decoration: none; visibility: hidden;
+}}
+{_SCOPE} .hw-doc h1:hover a.headerlink, {_SCOPE} .hw-doc h2:hover a.headerlink,
+{_SCOPE} .hw-doc h3:hover a.headerlink, {_SCOPE} .hw-doc h4:hover a.headerlink,
+{_SCOPE} .hw-doc h5:hover a.headerlink, {_SCOPE} .hw-doc h6:hover a.headerlink {{ visibility: visible; }}
+"""
+"""The page editor's stylesheet, drawn once per tab inside its container."""

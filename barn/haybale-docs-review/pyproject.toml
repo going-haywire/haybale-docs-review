@@ -2,8 +2,8 @@
 [project]
 # ── generated from haybale.toml at publish; hand-edits are reported as drift ─
 name = "haybale-docs-review"  # from haybale.name
-description = "Local library for haybale-docs-review project"  # from haybale.description
-keywords = ["experimental", "project-local"]  # from haybale.tags
+description = "Read the checkout's docs site in the studio: its menu, and each page rendered as the site renders it"  # from haybale.description
+keywords = ["docs", "review", "mkdocs", "experimental"]  # from haybale.tags
 
 # CANON, but owned by the release machinery — synced to haybale.toml
 version = "0.0.1"
@@ -14,7 +14,20 @@ readme = "README.md"  # the PyPI project page; the marketplace reads OVERVIEW.md
 license = {text = "MIT"}
 
 # CANON — pip requirements. Add third-party packages and sibling haybales here.
-dependencies = ["haywire-core>=0.6.11"]
+dependencies = [
+    "haywire-core>=0.6.11",
+    # The Code Editor answers the snippet link's RevealSource; the optionality contract
+    # (design 1 c) has the library depend on it, as haybale-marketplace does.
+    "haybale-studio>=0.6.11",
+    # The site's renderer: Python-Markdown with mkdocs.yml's extensions (design 3 a).
+    "markdown>=3.10",
+    # 10.21.2: 10.21.0 breaks highlighting with Pygments 2.20.
+    "pymdown-extensions>=10.21.2",
+    # Splits a page into blocks with their source lines (design 4 a).
+    "markdown-it-py>=4.3",
+    # Reads mkdocs.yml, and later writes nav: back, round trip (design 12 a, 21 a).
+    "ruamel.yaml>=0.18",
+]
 
 # The key is the entry-point name (unique within the group; need not match the
 # library id). The value is <module>:<class>.

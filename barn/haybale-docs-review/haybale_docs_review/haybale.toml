@@ -10,9 +10,9 @@ name = "haybale-docs-review"  # pip distribution name; also prefixes every
 version = "0.0.1"  # PEP 440, no "v" — canon here; pyproject.toml carries the synced copy
 
 # ── display ───────────────────────────────────────────────────────────────
-label = "Haybale Docs Review"  # human display name
-description = "Local library for haybale-docs-review project"  # one line
-tags = ["experimental", "project-local"]  # filter tags in the library browser
+label = "Docs Review"  # human display name
+description = "Read the checkout's docs site in the studio: its menu, and each page rendered as the site renders it"  # one line
+tags = ["docs", "review", "mkdocs", "experimental"]  # filter tags in the library browser
 
 # ── behaviour ─────────────────────────────────────────────────────────────
 # os = ["macos", "linux"]  # macos/linux/windows; empty/absent = every platform

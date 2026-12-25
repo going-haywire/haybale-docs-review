@@ -1,0 +1,36 @@
+"""The docs review's signals."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+
+from haywire.api.workbench import RevealSignal
+
+
+@dataclass(frozen=True, kw_only=True)
+class RevealDocsPage(RevealSignal):
+    """Ask the docs review to show a page of the site, at a line if one is given.
+
+    Names no editor: ``DocsPageEditor`` claims it with ``@reveal_on``, so a publisher needs
+    no import of the editor. The page's path is ``binding_id``, as ``RevealSource`` carries
+    its file; a second field would hold the same string.
+
+    Session-local and fire-and-forget: with no docs review installed nothing answers.
+
+    Attributes:
+        binding_id: The page's path in the checkout, POSIX
+            (``docs/collaboration/workflow.md``). Required.
+        label: The tab's title when the reveal opens one; falls back to the editor's label.
+        line: The line of the page to show, 1-based, front matter counted; ``None`` for the
+            top.
+
+    Example::
+
+        # Open the page, or bring its tab forward, at the top.
+        context.session.publish(RevealDocsPage(binding_id="docs/index.md", label="Home"))
+        # The same, scrolled to the block that holds line 12.
+        context.session.publish(RevealDocsPage(binding_id="docs/index.md", line=12))
+    """
+
+    binding_id: str = field()
+    line: int | None = None
