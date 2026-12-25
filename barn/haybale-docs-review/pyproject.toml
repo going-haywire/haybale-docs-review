@@ -21,7 +21,8 @@ dependencies = [
     "haybale-studio>=0.6.11",
     # The site's renderer: Python-Markdown with mkdocs.yml's extensions (design 3 a).
     "markdown>=3.10",
-    "pymdown-extensions>=10.21",
+    # 10.21.2: 10.21.0 breaks highlighting with Pygments 2.20.
+    "pymdown-extensions>=10.21.2",
     # Splits a page into blocks with their source lines (design 4 a).
     "markdown-it-py>=4.3",
     # Reads mkdocs.yml, and later writes nav: back, round trip (design 12 a, 21 a).

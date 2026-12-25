@@ -597,7 +597,7 @@ requires-dist = [
     { name = "haywire-core", editable = "../haywire-repo/packages/haywire-core" },
     { name = "markdown", specifier = ">=3.10" },
     { name = "markdown-it-py", specifier = ">=4.3" },
-    { name = "pymdown-extensions", specifier = ">=10.21" },
+    { name = "pymdown-extensions", specifier = ">=10.21.2" },
     { name = "ruamel-yaml", specifier = ">=0.18" },
 ]
 
