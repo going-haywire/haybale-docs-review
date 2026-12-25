@@ -1,9 +1,14 @@
 """Fixtures for this repo's own suite."""
 
+from __future__ import annotations
+
+import shutil
 from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
+
+import haywire.core.di.context as ambient
 
 
 @pytest.fixture(scope="session")
@@ -31,3 +36,26 @@ def library_system(project_root: Path) -> Iterator[object]:
 
     set_library_system(None)
     set_global_injector(None)
+
+
+SITE = Path(__file__).parent / "fixtures" / "site"
+"""A small docs site: core's extensions, each kind of menu entry, each block rule."""
+
+CORE = Path(__file__).resolve().parents[2] / "haywire-repo"
+"""Core's checkout beside this repository, where CI checks it out too."""
+
+
+@pytest.fixture
+def site_copy(tmp_path: Path) -> Path:
+    """A copy of the fixture site that a test may change."""
+    target = tmp_path / "site"
+    shutil.copytree(SITE, target)
+    return target
+
+
+@pytest.fixture
+def checkout(monkeypatch: pytest.MonkeyPatch, site_copy: Path) -> Path:
+    """The fixture site's copy as the checkout the studio runs in."""
+    # monkeypatch restores the ambient root the session's library system set.
+    monkeypatch.setattr(ambient, "_workspace_root", site_copy)
+    return site_copy

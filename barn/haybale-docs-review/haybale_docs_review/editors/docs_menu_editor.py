@@ -1,0 +1,157 @@
+"""DocsMenuEditor — the docs site's menu, ``nav:``, as the page picker."""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import TYPE_CHECKING
+
+from nicegui import ui
+
+from haybale_docs_review.docsite.nav import NavEntry, NavLink, NavPage, NavSection
+from haybale_docs_review.signals import RevealDocsPage
+from haybale_docs_review.states.docs_site_state import DocsSiteState, SiteUnreadable
+from haywire.api.workbench import (
+    BaseEditor,
+    EditorWrapper,
+    SessionContext,
+    Signal,
+    SlotName,
+    editor,
+    hui,
+    redraw_on,
+)
+
+if TYPE_CHECKING:
+    from nicegui.element import Element
+
+_INDENT_PX = 12
+
+
+@editor(
+    label="Docs",
+    icon=hui.icon.library_docs,
+    default_slot=SlotName.ACTION,
+    description="The menu of this checkout's docs site: pick a page to read it.",
+    order=30,
+)
+class DocsMenuEditor(BaseEditor):
+    """The menu of this checkout's docs site, as its `mkdocs.yml` lays it out.
+
+    Click a page to open it in its own tab; the page shown is marked. Click a section to
+    fold or unfold it. A link to the web opens in a new browser tab. A page the checkout
+    does not have yet (a generated page, before a docs build) is dimmed.
+    """
+
+    def __init__(self, wrapper: EditorWrapper) -> None:
+        super().__init__(wrapper)
+        self._context: SessionContext | None = None
+        self._folded: set[str] = set()
+
+    @redraw_on(SessionContext.active_file)
+    def _on_active_file(self, context: SessionContext, event: Signal) -> None:
+        """Redraw to mark the page now shown."""
+
+    def draw(self, context: SessionContext, container: Element) -> None:
+        self._context = context
+        site_state = context.app_data.get(DocsSiteState)
+        with container:
+            with ui.column().classes("w-full h-full gap-0"):
+                if site_state is None:
+                    with hui.slot_header("Docs", icon=hui.icon.library_docs):
+                        pass
+                    hui.empty_state("The docs review is not enabled", icon=hui.icon.library_docs)
+                    return
+                try:
+                    site = site_state.site()
+                except SiteUnreadable as exc:
+                    with hui.slot_header("Docs", icon=hui.icon.library_docs):
+                        pass
+                    hui.error_label(str(exc)).classes("p-2").mark("docs-menu-unreadable")
+                    return
+                with hui.slot_header(site.config.name if site else "Docs", icon=hui.icon.library_docs):
+                    pass
+                if site is None:
+                    hui.empty_state(
+                        "This checkout has no mkdocs.yml",
+                        icon=hui.icon.library_docs,
+                        hint=str(site_state.root),
+                    ).mark("docs-menu-no-site")
+                    return
+                shown = self._shown(context, site_state.root)
+                with ui.scroll_area().classes("flex-1 w-full"):
+                    with ui.column().classes("w-full gap-0 p-1").mark("docs-menu"):
+                        self._draw_entries(site.nav, "", 0, shown)
+
+    @staticmethod
+    def _shown(context: SessionContext, root: Path) -> str | None:
+        """The checkout path of the file the session shows, if it is in the checkout."""
+        active = context.active_file
+        if active is None:
+            return None
+        try:
+            return Path(active).resolve().relative_to(root.resolve()).as_posix()
+        except (TypeError, ValueError):
+            return None
+
+    def _draw_entries(
+        self, entries: tuple[NavEntry, ...], prefix: str, depth: int, shown: str | None
+    ) -> None:
+        for index, entry in enumerate(entries):
+            key = f"{prefix}{index}"
+            if isinstance(entry, NavSection):
+                self._draw_section(entry, key, depth, shown)
+            elif isinstance(entry, NavPage):
+                self._draw_page(entry, depth, shown)
+            else:
+                self._draw_link(entry, depth)
+
+    def _row(self, depth: int) -> ui.row:
+        return (
+            ui.row()
+            .classes("w-full items-center no-wrap gap-1 py-0.5 rounded")
+            .style(f"padding-left: {4 + depth * _INDENT_PX}px; padding-right: 4px")
+        )
+
+    def _draw_section(self, section: NavSection, key: str, depth: int, shown: str | None) -> None:
+        folded = key in self._folded
+        row = self._row(depth).classes("cursor-pointer hw-list-item-hover").mark(f"docs-section-{key}")
+        row.on("click", lambda _e=None, k=key: self._toggle(k))
+        with row:
+            ui.icon(hui.icon.fold_closed if folded else hui.icon.fold_open, size="16px").classes(
+                "hw-text-dim"
+            )
+            hui.subject(section.title).classes("truncate")
+        if not folded:
+            self._draw_entries(section.children, f"{key}.", depth + 1, shown)
+
+    def _draw_page(self, page: NavPage, depth: int, shown: str | None) -> None:
+        row = self._row(depth + 1).mark(f"docs-page-{page.path}")
+        with row:
+            label = hui.hint(page.title).classes("truncate")
+        if not page.exists:
+            row.classes("hw-text-dim").tooltip(f"{page.path} is not in this checkout")
+            label.classes("hw-text-dim")
+            return
+        row.classes("cursor-pointer hw-list-item-hover")
+        row.on("click", lambda _e=None, p=page: self._open(p))
+        if page.path == shown:
+            row.classes("hw-list-item-active")
+            label.style("font-weight: 600")
+
+    def _draw_link(self, link: NavLink, depth: int) -> None:
+        row = self._row(depth + 1).classes("cursor-pointer hw-list-item-hover").mark(f"docs-link-{link.url}")
+        row.on("click", lambda _e=None, url=link.url: ui.navigate.to(url, new_tab=True))
+        with row:
+            hui.hint(link.title).classes("truncate")
+            ui.icon(hui.icon.open_external, size="12px").classes("hw-text-dim")
+
+    def _toggle(self, key: str) -> None:
+        self._folded ^= {key}
+        self.wrapper.redraw()
+
+    def _open(self, page: NavPage) -> None:
+        if self._context is not None:
+            self._context.session.publish(RevealDocsPage(binding_id=page.path, label=page.title))
+
+    def cleanup(self) -> None:
+        self._context = None

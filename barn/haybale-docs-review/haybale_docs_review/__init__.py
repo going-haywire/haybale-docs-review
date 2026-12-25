@@ -1,18 +1,8 @@
-"""
-Local haybale library for the haybale-docs-review project.
+"""haybale-docs-review: read, comment on and edit the checkout's docs site in the studio.
 
-Add your custom components in the corresponding folders:
-- nodes/      — node definitions
-- macros/     — macro documents (.hwm)
-- types/      — custom data types
-- widgets/    — UI widgets for data types
-- skins/      — custom node skins
-- adapters/   — type-to-type conversion adapters
-- settings/   — library settings definitions
-- states/     — library app and session states
-- themes/     — workbench and node themes
-- panels/     — custom UI panels
-- editors/    — custom UI editors
+The docs review editor (going-haywire/haywire#548, #683). ``DocsSiteState`` reads the
+checkout's ``mkdocs.yml``; ``DocsMenuEditor`` shows its menu and ``DocsPageEditor`` a page,
+rendered block by block with its source lines. The reading itself is in ``docsite/``.
 """
 
 from pathlib import Path
@@ -36,7 +26,7 @@ from haywire.api.workbench import EditorRegistry, StateRegistry, PanelRegistry
     file_watcher=True,
 )
 class Library(BaseLibrary):
-    """Local project library — add your components in the subfolders."""
+    """Read the checkout's docs site in the studio: its menu, and each page as the site renders it."""
 
     def register_components(self):
         """Register all components with the global registries."""
