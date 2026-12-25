@@ -46,9 +46,18 @@ PAGE_CSS = f"""
 .{PAGE_CLASS} .hw-docs-block:hover .hw-docs-gutter {{ color: var(--hw-text-muted); }}
 .{PAGE_CLASS} .hw-doc h1 {{ font-size: 18px; }}
 .{PAGE_CLASS} .hw-doc h2 {{ font-size: 15px; }}
-.{PAGE_CLASS} .hw-doc a {{ color: var(--hw-accent); text-decoration: none; }}
-.{PAGE_CLASS} .hw-doc a:hover {{ text-decoration: underline; }}
-.{PAGE_CLASS} .hw-doc a.headerlink {{ margin-left: 0.4em; color: var(--hw-text-dim); visibility: hidden; }}
+.{PAGE_CLASS} .hw-doc a, .{PAGE_CLASS} .hw-docs-snippet .hw-docs-source {{
+  color: var(--hw-accent); cursor: pointer;
+  text-decoration: underline; text-underline-offset: 2px;
+  text-decoration-color: color-mix(in srgb, var(--hw-accent) 45%, transparent);
+}}
+.{PAGE_CLASS} .hw-doc a:hover, .{PAGE_CLASS} .hw-docs-snippet .hw-docs-source:hover {{
+  color: var(--hw-accent-hover); text-decoration-color: currentColor;
+}}
+.{PAGE_CLASS} .hw-doc a code {{ color: inherit; }}
+.{PAGE_CLASS} .hw-doc a.headerlink {{
+  margin-left: 0.4em; color: var(--hw-text-dim); text-decoration: none; visibility: hidden;
+}}
 .{PAGE_CLASS} .hw-doc h1:hover a.headerlink, .{PAGE_CLASS} .hw-doc h2:hover a.headerlink,
 .{PAGE_CLASS} .hw-doc h3:hover a.headerlink, .{PAGE_CLASS} .hw-doc h4:hover a.headerlink,
 .{PAGE_CLASS} .hw-doc h5:hover a.headerlink, .{PAGE_CLASS} .hw-doc h6:hover a.headerlink {{ visibility: visible; }}
@@ -79,7 +88,5 @@ PAGE_CSS = f"""
   font-family: var(--hw-font-mono, monospace); font-size: 11px; color: var(--hw-text-muted);
   margin: -0.2em 0 0.4em;
 }}
-.{PAGE_CLASS} .hw-docs-snippet .hw-docs-source {{ color: var(--hw-accent); cursor: pointer; }}
-.{PAGE_CLASS} .hw-docs-snippet .hw-docs-source:hover {{ text-decoration: underline; }}
 """
 """The page editor's stylesheet, drawn once per tab inside its container."""
