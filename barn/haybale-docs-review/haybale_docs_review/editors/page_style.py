@@ -44,7 +44,8 @@ def _tones() -> str:
 
 
 PAGE_CSS = f"""
-{_SCOPE} {{ max-width: 60rem; }}
+/* No scroll anchoring of the browser's own: the editor puts the block pressed back in place itself. */
+{_SCOPE} {{ max-width: 60rem; overflow-anchor: none; }}
 {_SCOPE}.{WITH_SIDE_CLASS} {{ max-width: 79rem; }}
 {_SCOPE} .hw-docs-block {{ padding: 2px 0; border-radius: 3px; }}
 {_SCOPE} .hw-docs-block:hover {{ background: var(--hw-bg-hover); }}

@@ -69,6 +69,43 @@ LINK_HANDLER = """(e) => {
 comes back to the editor, which opens it in its own tab."""
 
 
+def keep_place_js(tab_id: int) -> str:
+    """On a press anywhere in the tab: remember the block under it, or the first in sight, and where it is."""
+    return f"""(e) => {{
+  const tab = getHtmlElement({tab_id});
+  const scroller = tab && tab.querySelector('.q-scrollarea__container');
+  if (!scroller) return;
+  let row = e.target.closest('.hw-docs-block');
+  if (!row) {{
+    const top = scroller.getBoundingClientRect().top;
+    row = [...tab.querySelectorAll('.hw-docs-block')].find(r => r.getBoundingClientRect().bottom > top);
+  }}
+  if (!row) return;
+  tab.dataset.keptRow = row.id;
+  tab.dataset.keptTop = String(row.getBoundingClientRect().top);
+  tab.dataset.keptAt = String(Date.now());
+}}"""
+
+
+def put_back_js(tab_id: int) -> str:
+    """Scroll the block pressed last back to where it was, if the press was a moment ago."""
+    return f"""(() => {{
+  const tab = getHtmlElement({tab_id});
+  if (!tab || !tab.dataset.keptRow) return;
+  const row = document.getElementById(tab.dataset.keptRow);
+  const top = Number(tab.dataset.keptTop), fresh = Date.now() - Number(tab.dataset.keptAt) < 3000;
+  delete tab.dataset.keptRow;
+  const scroller = row && row.closest('.q-scrollarea__container');
+  if (!fresh || !scroller) return;
+  const settle = () => {{
+    const shift = row.getBoundingClientRect().top - top;
+    if (Math.abs(shift) >= 1) scroller.scrollTop += shift;
+  }};
+  settle();
+  requestAnimationFrame(settle);
+}})()"""
+
+
 @editor(
     label="Docs page",
     icon=hui.icon.library_component,
@@ -104,7 +141,7 @@ class DocsPageEditor(BaseEditor):
         self._toolbar: Element | None = None
         self._outdated: Element | None = None
         self._column: Element | None = None
-        self._beside = False
+        self._beside = self._side = False
         self._threads: dict[int, Element] = {}
         self._composers: dict[int, Element] = {}
         self._draft: Draft | None = None
@@ -164,12 +201,13 @@ class DocsPageEditor(BaseEditor):
         self._context = context
         self._rows, self._threads, self._composers = {}, {}, {}
         self._page = self._root = self._toolbar = self._outdated = self._column = None
-        self._beside = False
+        self._beside = self._side = False
         path = self.path
         site = context.app_data.get(DocsSiteState)
         with container:
             with ui.column().classes("w-full h-full gap-0") as root:
                 self._root = root
+                root.on("pointerdown", js_handler=keep_place_js(root.id))
                 with hui.editor_toolbar():
                     ui.icon(hui.icon.library_component, size="14px").classes("hw-text-dim")
                     hui.fitted_path(Path(path) if path else None, text="No page").classes(
@@ -336,13 +374,25 @@ class DocsPageEditor(BaseEditor):
         self._fit_side()
 
     def _fit_side(self) -> None:
-        """Give the threads their column beside the blocks only while one sits there or a comment is written."""
-        if self._column is None:
+        """Give the threads their column beside the blocks only while one sits there or a comment is written.
+
+        The text above the block pressed reflows when the column comes or goes; the block is then
+        scrolled back to where it was, so it stays under the pointer.
+        """
+        side = self._beside or self._draft is not None
+        if self._column is None or side == self._side:
             return
-        if self._beside or self._draft is not None:
+        self._side = side
+        if side:
             self._column.classes(add=WITH_SIDE_CLASS)
         else:
             self._column.classes(remove=WITH_SIDE_CLASS)
+        if self._root is not None:
+            try:
+                self._root.client.run_javascript(put_back_js(self._root.id))
+            except (RuntimeError, AttributeError):
+                # No browser holds the page (a test's simulated page): there is nothing to scroll.
+                logger.debug("Docs review: no browser to keep the place in", exc_info=True)
 
     @staticmethod
     def _block_of(page: Page, placement: Placement) -> int:
@@ -482,5 +532,5 @@ class DocsPageEditor(BaseEditor):
         self._context = None
         self._rows, self._threads, self._composers = {}, {}, {}
         self._page = self._root = self._toolbar = self._outdated = self._column = None
-        self._beside = False
+        self._beside = self._side = False
         self._draft = None
