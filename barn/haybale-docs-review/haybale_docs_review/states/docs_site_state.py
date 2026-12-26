@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import posixpath
+import threading
 from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import unquote
@@ -45,21 +46,26 @@ class DocsSiteState(AppState):
     Reads the checkout's `mkdocs.yml` when it is first asked, and again once the file
     changed. A page is read and rendered when a tab first shows it, and again once the page,
     `mkdocs.yml` or a file its snippets embed changed. Every session reads the same site.
+
+    A page tab reads it on the studio's loop and a Farmhand tool from a worker thread, so
+    reading the site and rendering a page happen one at a time: the one renderer is reset
+    for each block.
     """
 
     def __init__(self) -> None:
         super().__init__()
         self._site: Site | None = None
-        self._site_stamp: Stamp = None
+        self._site_read: tuple[Path, Stamp] | None = None
         self._renderer: markdown.Markdown | None = None
         self._pages: dict[str, Page] = {}
         self._lines: dict[tuple[str, str], int] = {}
+        self._lock = threading.RLock()
 
     def on_disable(self) -> None:
-        self._site = None
-        self._renderer = None
-        self._pages.clear()
-        self._lines.clear()
+        with self._lock:
+            self._site, self._site_read, self._renderer = None, None, None
+            self._pages.clear()
+            self._lines.clear()
 
     @property
     def root(self) -> Path:
@@ -73,24 +79,31 @@ class DocsSiteState(AppState):
             SiteUnreadable: ``mkdocs.yml`` cannot be read, or names an extension that does
                 not load.
         """
-        file = self.root / CONFIG_FILE
-        now = stamp(file)
-        if now is None:
-            self._site, self._renderer, self._site_stamp = None, None, None
-            self._pages.clear()
-            return None
-        if self._site is None or now != self._site_stamp:
-            config = read_config(file)
-            renderer = config.renderer()
-            self._site, self._renderer, self._site_stamp = Site(config, read_nav(config)), renderer, now
-            self._pages.clear()
-        return self._site
+        with self._lock:
+            file = self.root / CONFIG_FILE
+            now = stamp(file)
+            if now is None:
+                self._site, self._renderer, self._site_read = None, None, None
+                self._pages.clear()
+                return None
+            if self._site is None or self._site_read != (file, now):
+                config = read_config(file)
+                renderer = config.renderer()
+                self._site, self._renderer = Site(config, read_nav(config)), renderer
+                self._site_read = (file, now)
+                self._pages.clear()
+            return self._site
 
     def is_page(self, path: str) -> bool:
-        """Return whether ``path`` names a Markdown file of the checkout (POSIX, relative)."""
+        """Return whether ``path`` names a Markdown file of the checkout (POSIX, relative).
+
+        A symlink counts only when the file it leads to is inside the checkout too.
+        """
         if not path.endswith(".md") or path.startswith("/") or ".." in Path(path).parts:
             return False
-        return (self.root / path).is_file()
+        root = self.root
+        file = root / path
+        return file.is_file() and file.resolve().is_relative_to(root.resolve())
 
     def page(self, path: str) -> Page | None:
         """Return the page at ``path`` in the checkout, rendered, or ``None`` when there is none.
@@ -100,21 +113,22 @@ class DocsSiteState(AppState):
         Raises:
             SiteUnreadable: as :meth:`site`.
         """
-        site = self.site()
-        if site is None or self._renderer is None or not self.is_page(path):
-            return None
-        cached = self._pages.get(path)
-        if cached is not None and cached.is_current():
-            return cached
-        try:
-            page = render_page(
-                self.root, path, self._renderer, site.config.snippet_bases(), self.root / CONFIG_FILE
-            )
-        except OSError:
-            self._pages.pop(path, None)
-            return None
-        self._pages[path] = page
-        return page
+        with self._lock:
+            site = self.site()
+            if site is None or self._renderer is None or not self.is_page(path):
+                return None
+            cached = self._pages.get(path)
+            if cached is not None and cached.is_current():
+                return cached
+            try:
+                page = render_page(
+                    self.root, path, self._renderer, site.config.snippet_bases(), self.root / CONFIG_FILE
+                )
+            except OSError:
+                self._pages.pop(path, None)
+                return None
+            self._pages[path] = page
+            return page
 
     def title(self, path: str) -> str:
         """Return the title of the page at ``path``: the menu's, else its own."""
