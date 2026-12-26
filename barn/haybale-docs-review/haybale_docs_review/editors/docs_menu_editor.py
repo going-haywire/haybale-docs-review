@@ -18,7 +18,7 @@ from haywire.api.workbench import (
     SlotName,
     editor,
     hui,
-    redraw_on,
+    react_on,
 )
 
 if TYPE_CHECKING:
@@ -39,20 +39,27 @@ class DocsMenuEditor(BaseEditor):
 
     Click a page to open it in its own tab; the page shown is marked. Click a section to
     fold or unfold it. A link to the web opens in a new browser tab. A page the checkout
-    does not have yet (a generated page, before a docs build) is dimmed.
+    does not have yet (a generated page, before a docs build) is dimmed. Marking and folding
+    change the rows in place, so the menu keeps its scroll position.
     """
 
     def __init__(self, wrapper: EditorWrapper) -> None:
         super().__init__(wrapper)
         self._context: SessionContext | None = None
         self._folded: set[str] = set()
+        self._pages: dict[str, tuple[Element, Element]] = {}
+        self._marked: str | None = None
 
-    @redraw_on(SessionContext.active_file)
+    @react_on(SessionContext.active_file)
     def _on_active_file(self, context: SessionContext, event: Signal) -> None:
-        """Redraw to mark the page now shown."""
+        """Mark the page now shown, in place: a redraw would scroll the menu back to its top."""
+        site_state = context.app_data.get(DocsSiteState)
+        if site_state is not None:
+            self._mark(self._shown(context, site_state.root))
 
     def draw(self, context: SessionContext, container: Element) -> None:
         self._context = context
+        self._pages, self._marked = {}, None
         site_state = context.app_data.get(DocsSiteState)
         with container:
             with ui.column().classes("w-full h-full gap-0"):
@@ -80,7 +87,8 @@ class DocsMenuEditor(BaseEditor):
                 shown = self._shown(context, site_state.root)
                 with ui.scroll_area().classes("flex-1 w-full"):
                     with ui.column().classes("w-full gap-0 p-1").mark("docs-menu"):
-                        self._draw_entries(site.nav, "", 0, shown)
+                        self._draw_entries(site.nav, "", 0)
+                self._mark(shown)
 
     @staticmethod
     def _shown(context: SessionContext, root: Path) -> str | None:
@@ -93,15 +101,13 @@ class DocsMenuEditor(BaseEditor):
         except (TypeError, ValueError):
             return None
 
-    def _draw_entries(
-        self, entries: tuple[NavEntry, ...], prefix: str, depth: int, shown: str | None
-    ) -> None:
+    def _draw_entries(self, entries: tuple[NavEntry, ...], prefix: str, depth: int) -> None:
         for index, entry in enumerate(entries):
             key = f"{prefix}{index}"
             if isinstance(entry, NavSection):
-                self._draw_section(entry, key, depth, shown)
+                self._draw_section(entry, key, depth)
             elif isinstance(entry, NavPage):
-                self._draw_page(entry, depth, shown)
+                self._draw_page(entry, depth)
             else:
                 self._draw_link(entry, depth)
 
@@ -112,19 +118,21 @@ class DocsMenuEditor(BaseEditor):
             .style(f"padding-left: {4 + depth * _INDENT_PX}px; padding-right: 4px")
         )
 
-    def _draw_section(self, section: NavSection, key: str, depth: int, shown: str | None) -> None:
+    def _draw_section(self, section: NavSection, key: str, depth: int) -> None:
         folded = key in self._folded
         row = self._row(depth).classes("cursor-pointer hw-list-item-hover").mark(f"docs-section-{key}")
-        row.on("click", lambda _e=None, k=key: self._toggle(k))
         with row:
-            ui.icon(hui.icon.fold_closed if folded else hui.icon.fold_open, size="16px").classes(
+            icon = ui.icon(hui.icon.fold_closed if folded else hui.icon.fold_open, size="16px").classes(
                 "hw-text-dim"
             )
             hui.subject(section.title).classes("truncate")
-        if not folded:
-            self._draw_entries(section.children, f"{key}.", depth + 1, shown)
+        children = ui.column().classes("w-full gap-0")
+        children.set_visibility(not folded)
+        with children:
+            self._draw_entries(section.children, f"{key}.", depth + 1)
+        row.on("click", lambda _e=None, k=key, i=icon, c=children: self._toggle(k, i, c))
 
-    def _draw_page(self, page: NavPage, depth: int, shown: str | None) -> None:
+    def _draw_page(self, page: NavPage, depth: int) -> None:
         row = self._row(depth + 1).mark(f"docs-page-{page.path}")
         with row:
             label = hui.hint(page.title).classes("truncate")
@@ -134,9 +142,21 @@ class DocsMenuEditor(BaseEditor):
             return
         row.classes("cursor-pointer hw-list-item-hover")
         row.on("click", lambda _e=None, p=page: self._open(p))
-        if page.path == shown:
+        self._pages[page.path] = (row, label)
+
+    def _mark(self, shown: str | None) -> None:
+        """Mark the row of the page shown, and unmark the one marked before."""
+        if shown == self._marked:
+            return
+        if self._marked in self._pages:
+            row, label = self._pages[self._marked]
+            row.classes(remove="hw-list-item-active")
+            label.style(remove="font-weight: 600")
+        if shown in self._pages:
+            row, label = self._pages[shown]
             row.classes("hw-list-item-active")
             label.style("font-weight: 600")
+        self._marked = shown
 
     def _draw_link(self, link: NavLink, depth: int) -> None:
         row = self._row(depth + 1).classes("cursor-pointer hw-list-item-hover").mark(f"docs-link-{link.url}")
@@ -145,9 +165,12 @@ class DocsMenuEditor(BaseEditor):
             hui.hint(link.title).classes("truncate")
             ui.icon(hui.icon.open_external, size="12px").classes("hw-text-dim")
 
-    def _toggle(self, key: str) -> None:
+    def _toggle(self, key: str, icon: ui.icon, children: Element) -> None:
+        """Fold or unfold a section in place: a redraw would scroll the menu back to its top."""
         self._folded ^= {key}
-        self.wrapper.redraw()
+        folded = key in self._folded
+        icon.set_name(hui.icon.fold_closed if folded else hui.icon.fold_open)
+        children.set_visibility(not folded)
 
     def _open(self, page: NavPage) -> None:
         if self._context is not None:
@@ -155,3 +178,4 @@ class DocsMenuEditor(BaseEditor):
 
     def cleanup(self) -> None:
         self._context = None
+        self._pages, self._marked = {}, None

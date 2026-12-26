@@ -22,7 +22,7 @@ from haybale_docs_review.editors.page_style import WITH_SIDE_CLASS
 from haybale_docs_review.signals import DocsCommentsChanged, RevealDocsPage
 from haybale_docs_review.states.docs_comments_state import DocsCommentsState
 from haybale_docs_review.states.docs_site_state import DocsSiteState
-from haywire.api.workbench import AccessTier, OpenBehavior, RevealSource, SlotName
+from haywire.api.workbench import AccessTier, OpenBehavior, RevealSource, SessionContext, SlotName
 from haywire.core.session.handlers import discover_handlers, discover_reveal_handlers
 
 pytestmark = [pytest.mark.unit, pytest.mark.timeout(60)]
@@ -170,6 +170,18 @@ async def test_a_click_on_a_section_folds_and_unfolds_it(user: User, context: Co
 
 
 @pytest.mark.anyio
+async def test_folding_changes_the_menu_in_place(user: User, context: Context) -> None:
+    """The rows stay the elements they were: a redraw would scroll the menu back to its top."""
+    await draw(user, DocsMenuEditor, context)
+    (before,) = user.find(marker="docs-page-docs/index.md").elements
+
+    user.find(marker="docs-section-1").click()
+    user.find(marker="docs-section-1").click()
+
+    assert user.find(marker="docs-page-docs/index.md").elements == {before}
+
+
+@pytest.mark.anyio
 async def test_the_menu_marks_the_page_the_session_shows(
     user: User, context: Context, checkout: Path
 ) -> None:
@@ -181,6 +193,24 @@ async def test_the_menu_marks_the_page_the_session_shows(
     (other,) = user.find(marker="docs-page-docs/index.md").elements
     assert "hw-list-item-active" in shown.classes
     assert "hw-list-item-active" not in other.classes
+
+
+@pytest.mark.anyio
+async def test_the_mark_follows_the_page_shown_in_place(
+    user: User, context: Context, checkout: Path
+) -> None:
+    """The rows stay the elements they were: a redraw would scroll the menu back to its top."""
+    context.active_file = checkout / "docs" / "guide" / "page.md"
+    menu = await draw(user, DocsMenuEditor, context)
+    (before,) = user.find(marker="docs-page-docs/guide/page.md").elements
+    (other,) = user.find(marker="docs-page-docs/index.md").elements
+
+    context.active_file = checkout / "docs" / "index.md"
+    deliver(menu, context, SessionContext.active_file())
+
+    assert user.find(marker="docs-page-docs/guide/page.md").elements == {before}
+    assert "hw-list-item-active" not in before.classes
+    assert "hw-list-item-active" in other.classes
 
 
 @pytest.mark.anyio
