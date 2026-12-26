@@ -8,7 +8,7 @@ from __future__ import annotations
 import pytest
 
 from conftest import SITE
-from haybale_docs_review.docsite.blocks import Snippet, split_blocks
+from haybale_docs_review.docsite.blocks import Heading, Snippet, outline, split_blocks
 
 pytestmark = pytest.mark.unit
 
@@ -85,3 +85,17 @@ def test_only_a_lone_mermaid_fence_is_a_diagram() -> None:
 
     assert diagram.mermaid == "graph LR\n"
     assert joined.mermaid is None
+
+
+def test_the_outline_holds_the_top_level_headings_with_their_lines() -> None:
+    """Lines by hand: front matter on 1–3, a setext heading on 7–8, an attribute list on 10."""
+    text = (
+        "---\nstatus: x\n---\n\n# Title\n\nSetext\n------\n\n## Rules {#rules}\n\n"
+        "> ## In a quote\n\n!!! note\n\n    ## In an admonition\n"
+    )
+
+    assert outline(text) == [
+        Heading(5, 5, 1, "Title"),
+        Heading(7, 8, 2, "Setext"),
+        Heading(10, 10, 2, "Rules"),
+    ]

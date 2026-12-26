@@ -1,0 +1,38 @@
+{
+  "version": 1,
+  "threads": [
+    {
+      "id": "5f3a9c1e",
+      "path": "docs/guide/page.md",
+      "anchor": {
+        "kind": "selection",
+        "start": 12,
+        "end": 12,
+        "quote": "A second quote",
+        "headings": ["The page"]
+      },
+      "status": "resolved",
+      "comments": [
+        {"by": "person", "name": null, "at": "2026-12-25T14:03:11+00:00", "text": "Why a second one?"},
+        {"by": "agent", "name": "agent", "at": "2026-12-25T14:05:40+00:00", "text": "It shows the merge rule."}
+      ],
+      "resolved": {"by": "person", "name": "owner", "at": "2026-12-25T14:06:02+00:00"}
+    },
+    {
+      "id": "0b7d2e44",
+      "path": "docs/index.md",
+      "anchor": {
+        "kind": "chapter",
+        "start": 11,
+        "end": 13,
+        "quote": "## Notes",
+        "headings": ["Fixture home", "Notes"]
+      },
+      "status": "open",
+      "comments": [
+        {"by": "person", "name": null, "at": "2026-12-25T14:10:00+00:00", "text": "Two chapters named Notes."}
+      ],
+      "resolved": null
+    }
+  ]
+}

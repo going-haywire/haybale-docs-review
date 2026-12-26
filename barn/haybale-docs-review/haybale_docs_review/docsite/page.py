@@ -19,7 +19,7 @@ from pathlib import Path
 import markdown
 from markdown.extensions.toc import unique
 
-from haybale_docs_review.docsite.blocks import Block, split_blocks
+from haybale_docs_review.docsite.blocks import Block, Heading, outline, split_blocks
 
 logger = logging.getLogger(__name__)
 
@@ -68,12 +68,16 @@ class Page:
         headings: Each heading id on the page and the first line of the block that holds it.
         stamps: The stamp of every file it was made from: itself, ``mkdocs.yml`` and the
             files its snippets embed. The page is stale once one of them differs.
+        text: The file as it was read, front matter included.
+        outline: Its headings at the top level, in order: the chapters comments anchor to.
     """
 
     path: str
     blocks: tuple[RenderedBlock, ...]
     headings: dict[str, int]
     stamps: dict[Path, Stamp]
+    text: str
+    outline: tuple[Heading, ...]
 
     def is_current(self) -> bool:
         """Return whether every file it was made from is as it was."""
@@ -132,7 +136,7 @@ def render_page(
         html = counters.renumber(html)
         html = _embed_images(html, file.parent, root.resolve())
         blocks.append(RenderedBlock(block, html, found))
-    return Page(path, tuple(blocks), headings, stamps)
+    return Page(path, tuple(blocks), headings, stamps, text, tuple(outline(text)))
 
 
 def _find(bases: list[Path], name: str) -> Path | None:
