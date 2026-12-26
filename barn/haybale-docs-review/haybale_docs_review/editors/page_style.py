@@ -3,7 +3,9 @@
 ``hw-doc`` (the studio's style for rendered Markdown) sets text, headings, code and inline
 code; this adds what the site's extensions emit and ``ui.markdown`` never does: admonitions,
 ``details``, tables, task lists, heading permalinks; and the block gutter with its comment
-button, the threads beside the blocks and the outdated ones above them. Scoped under
+button, the threads beside the blocks and the outdated ones above them. The threads' column
+beside the blocks takes room only while the page column has ``WITH_SIDE_CLASS``: a page with no
+thread beside a block keeps its whole width for the text. Scoped under
 ``.hw-docs-page``, the page editor's own class, written twice: the shell colours every element
 of an editor's area with ``.hw-panel *:not(.hw-cm-isolate):not(.hw-cm-isolate *)``, specificity
 (0,3,0), so a colour set here must weigh more than that, and on the elements themselves, since
@@ -13,6 +15,7 @@ that rule beats any colour they would inherit.
 from __future__ import annotations
 
 PAGE_CLASS = "hw-docs-page"
+WITH_SIDE_CLASS = "hw-docs-with-side"
 _SCOPE = f".{PAGE_CLASS}.{PAGE_CLASS}"
 
 _ADMONITION_TONES = {
@@ -41,6 +44,8 @@ def _tones() -> str:
 
 
 PAGE_CSS = f"""
+{_SCOPE} {{ max-width: 60rem; }}
+{_SCOPE}.{WITH_SIDE_CLASS} {{ max-width: 79rem; }}
 {_SCOPE} .hw-docs-block {{ padding: 2px 0; border-radius: 3px; }}
 {_SCOPE} .hw-docs-block:hover {{ background: var(--hw-bg-hover); }}
 {_SCOPE} .hw-docs-block .hw-docs-gutter {{
@@ -55,7 +60,11 @@ PAGE_CSS = f"""
 {_SCOPE} .hw-docs-block .hw-docs-comment {{ visibility: hidden; margin-top: 2px; }}
 {_SCOPE} .hw-docs-block:hover .hw-docs-comment,
 {_SCOPE} .hw-docs-block .hw-docs-comment:focus-visible {{ visibility: visible; }}
-{_SCOPE} .hw-docs-block .hw-docs-side {{ width: 18rem; flex-shrink: 0; padding: 2px 0 2px 0.75rem; }}
+/* The threads' column: up to 18rem, less in a narrow tab, and none while no thread sits beside a block. */
+{_SCOPE} .hw-docs-block .hw-docs-side {{
+  width: clamp(12rem, 30%, 18rem); flex-shrink: 0; padding: 2px 0 2px 0.75rem;
+}}
+{_SCOPE}:not(.{WITH_SIDE_CLASS}) .hw-docs-block .hw-docs-side {{ display: none; }}
 {_SCOPE} .hw-docs-outdated {{ padding-left: 3.5em; }}
 {_SCOPE} .hw-docs-outdated:not(:empty) {{ margin-bottom: 0.75rem; }}
 {_SCOPE} .hw-docs-thread {{

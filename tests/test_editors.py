@@ -18,6 +18,7 @@ from nicegui.testing.user_simulation import user_simulation
 from haybale_docs_review.docsite.anchors import Anchor
 from haybale_docs_review.editors.docs_menu_editor import DocsMenuEditor
 from haybale_docs_review.editors.docs_page_editor import DocsPageEditor
+from haybale_docs_review.editors.page_style import WITH_SIDE_CLASS
 from haybale_docs_review.signals import DocsCommentsChanged, RevealDocsPage
 from haybale_docs_review.states.docs_comments_state import DocsCommentsState
 from haybale_docs_review.states.docs_site_state import DocsSiteState
@@ -256,6 +257,46 @@ QUOTES = Anchor("block", 10, 12, "> A quote.\n\n> A second quote.", ("The page",
 
 def comments_of(context: Context) -> DocsCommentsState:
     return context.app_data[DocsCommentsState]
+
+
+def side_shown(user: User) -> bool:
+    """Whether the page column gives the threads their column beside the blocks."""
+    (column,) = user.find(marker=f"docs-page-{PAGE}").elements
+    return WITH_SIDE_CLASS in column.classes
+
+
+@pytest.mark.anyio
+async def test_the_threads_column_takes_room_only_while_a_comment_is_written_or_sits_beside_a_block(
+    user: User, context: Context
+) -> None:
+    """A page without comments keeps its whole width for the text."""
+    await draw(user, DocsPageEditor, context, PAGE)
+    assert not side_shown(user)
+
+    user.find(marker="docs-comment-10").trigger("click", "")
+    assert side_shown(user)
+    user.find(marker="docs-draft-cancel").click()
+    assert not side_shown(user)
+
+    user.find(marker="docs-comment-10").trigger("click", "")
+    user.find(marker="docs-draft-text").type("Two quotes?")
+    user.find(marker="docs-draft-post").click()
+    assert side_shown(user)
+
+
+@pytest.mark.anyio
+async def test_outdated_and_hidden_resolved_threads_leave_the_text_its_whole_width(
+    user: User, context: Context
+) -> None:
+    comments = comments_of(context)
+    comments.start(PAGE, Anchor("block", 40, 41, "Gone text", ("Gone heading",)), "Old")
+    thread = comments.start(PAGE, QUOTES, "Two quotes?")
+    comments.resolve(thread.id)
+    await draw(user, DocsPageEditor, context, PAGE)
+
+    assert not side_shown(user)
+    user.find(marker="docs-resolved-toggle").click()
+    assert side_shown(user)
 
 
 @pytest.mark.anyio

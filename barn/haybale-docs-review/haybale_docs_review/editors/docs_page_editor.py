@@ -18,7 +18,7 @@ from haybale_docs_review.docsite.anchors import (
 )
 from haybale_docs_review.docsite.blocks import Block, Snippet
 from haybale_docs_review.docsite.page import Page, RenderedBlock
-from haybale_docs_review.editors.page_style import PAGE_CLASS, PAGE_CSS
+from haybale_docs_review.editors.page_style import PAGE_CLASS, PAGE_CSS, WITH_SIDE_CLASS
 from haybale_docs_review.editors.page_threads import (
     KEEP_SELECTION,
     SEND_SELECTION,
@@ -103,6 +103,8 @@ class DocsPageEditor(BaseEditor):
         self._root: Element | None = None
         self._toolbar: Element | None = None
         self._outdated: Element | None = None
+        self._column: Element | None = None
+        self._beside = False
         self._threads: dict[int, Element] = {}
         self._composers: dict[int, Element] = {}
         self._draft: Draft | None = None
@@ -161,7 +163,8 @@ class DocsPageEditor(BaseEditor):
     def draw(self, context: SessionContext, container: Element) -> None:
         self._context = context
         self._rows, self._threads, self._composers = {}, {}, {}
-        self._page = self._root = self._toolbar = self._outdated = None
+        self._page = self._root = self._toolbar = self._outdated = self._column = None
+        self._beside = False
         path = self.path
         site = context.app_data.get(DocsSiteState)
         with container:
@@ -201,7 +204,8 @@ class DocsPageEditor(BaseEditor):
             .classes("flex-1 w-full")
             .props('content-style="width: 100%" content-active-style="width: 100%"')
         ):
-            column = ui.column().classes(f"w-full gap-0 p-3 {PAGE_CLASS}").style("max-width: 79rem")
+            column = ui.column().classes(f"w-full gap-0 p-3 {PAGE_CLASS}")
+            self._column = column
             column.on("click", self._on_link, js_handler=LINK_HANDLER).mark(f"docs-page-{page.path}")
             with column:
                 self._outdated = ui.column().classes("w-full gap-1 hw-docs-outdated")
@@ -304,11 +308,13 @@ class DocsPageEditor(BaseEditor):
             return
         for slot in (self._outdated, self._toolbar, *self._threads.values()):
             slot.clear()
+        self._beside = False
         try:
             placements = comments.placements(page)
         except CommentsUnreadable as exc:
             with self._outdated:
                 hui.error_label(str(exc)).mark("docs-comments-unreadable")
+            self._fit_side()
             return
         resolved = sum(1 for placement in placements if not placement.thread.is_open)
         self._draw_toolbar(resolved)
@@ -324,8 +330,19 @@ class DocsPageEditor(BaseEditor):
                         draw_thread(placement, self._actions)
         for placement in shown:
             if not placement.outdated:
+                self._beside = True
                 with self._threads[self._block_of(page, placement)]:
                     draw_thread(placement, self._actions)
+        self._fit_side()
+
+    def _fit_side(self) -> None:
+        """Give the threads their column beside the blocks only while one sits there or a comment is written."""
+        if self._column is None:
+            return
+        if self._beside or self._draft is not None:
+            self._column.classes(add=WITH_SIDE_CLASS)
+        else:
+            self._column.classes(remove=WITH_SIDE_CLASS)
 
     @staticmethod
     def _block_of(page: Page, placement: Placement) -> int:
@@ -388,6 +405,7 @@ class DocsPageEditor(BaseEditor):
         slot.clear()
         with slot:
             draw_composer(draft, choose=self._choose, post=self._post, cancel=self._cancel)
+        self._fit_side()
 
     def _choose(self, kind: AnchorKind) -> None:
         if self._draft is not None:
@@ -398,6 +416,7 @@ class DocsPageEditor(BaseEditor):
         if self._draft is not None:
             self._composers[self._draft.block].clear()
             self._draft = None
+            self._fit_side()
 
     def _post(self) -> None:
         draft, page, comments = self._draft, self._page, self._comments()
@@ -462,5 +481,6 @@ class DocsPageEditor(BaseEditor):
     def cleanup(self) -> None:
         self._context = None
         self._rows, self._threads, self._composers = {}, {}, {}
-        self._page = self._root = self._toolbar = self._outdated = None
+        self._page = self._root = self._toolbar = self._outdated = self._column = None
+        self._beside = False
         self._draft = None
