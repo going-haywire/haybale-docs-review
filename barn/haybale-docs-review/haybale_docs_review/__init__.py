@@ -2,7 +2,9 @@
 
 The docs review editor (going-haywire/haywire#548, #683). ``DocsSiteState`` reads the
 checkout's ``mkdocs.yml``; ``DocsMenuEditor`` shows its menu and ``DocsPageEditor`` a page,
-rendered block by block with its source lines. The reading itself is in ``docsite/``.
+rendered block by block with its source lines and the comment threads on it, which
+``DocsCommentsState`` keeps. The reading itself is in ``docsite/``; ``farmhands/`` gives an
+agent the threads and the pages.
 """
 
 from pathlib import Path
@@ -19,7 +21,7 @@ from haywire.api import (
     WidgetRegistry,
     library,
 )
-from haywire.api.workbench import EditorRegistry, StateRegistry, PanelRegistry
+from haywire.api.workbench import EditorRegistry, FarmhandRegistry, PanelRegistry, StateRegistry
 
 
 @library(
@@ -85,6 +87,12 @@ class Library(BaseLibrary):
         self.add_folder_to_registry(
             folder_path=str(base_path / "editors"),
             registry_cls=EditorRegistry,
+        )
+
+        # The agent's tools: after states, so they hold the state classes the registry does.
+        self.add_folder_to_registry(
+            folder_path=str(base_path / "farmhands"),
+            registry_cls=FarmhandRegistry,
         )
 
     def validate(self) -> bool:

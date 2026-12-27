@@ -280,6 +280,17 @@ def test_the_reveal_leaves_anything_but_a_page_of_the_checkout(context: Context,
     assert context.active_file is None
 
 
+def test_the_reveal_leaves_a_symlink_that_leads_out_of_the_checkout(
+    context: Context, checkout: Path, tmp_path: Path
+) -> None:
+    """S3, decision 3: the tab opens what the agent's tools read, and no more."""
+    outside = tmp_path / "outside.md"
+    outside.write_text("# Not the checkout's\n", encoding="utf-8")
+    (checkout / "docs" / "outside.md").symlink_to(outside)
+
+    assert not reveal(context, RevealDocsPage(binding_id="docs/outside.md"))
+
+
 PAGE = "docs/guide/page.md"
 QUOTES = Anchor("block", 10, 12, "> A quote.\n\n> A second quote.", ("The page",))
 """The fixture page's two quotes, one block on lines 10–12."""
@@ -498,3 +509,38 @@ async def test_an_unreadable_comments_file_shows_its_error_above_the_page(
 
     await user.should_see(marker="docs-comments-unreadable")
     await user.should_see(marker="docs-block-10")
+
+
+@pytest.fixture
+def shared_context(library_system: Any, checkout: Path) -> Context:
+    """A session context holding the app's own states, the ones the agent's tools reach."""
+    from haywire.api.workbench import FarmhandContext
+
+    tools = FarmhandContext()
+    return Context(tools.state(DocsSiteState), tools.state(DocsCommentsState))
+
+
+@pytest.mark.anyio
+@pytest.mark.integration
+async def test_an_open_tab_shows_the_agents_reply_and_hides_the_thread_it_resolves(
+    user: User, shared_context: Context
+) -> None:
+    """The agent's tools change the threads; the tab hears of it as every session does."""
+    from haybale_docs_review.farmhands.comments import ReplyToCommentTool, ResolveCommentTool
+    from haywire.api.workbench import FarmhandContext
+    from haywire.core.di.context import get_signal_dispatcher
+    from haywire.core.signals.peer import SignalPeer
+
+    thread = comments_of(shared_context).start(PAGE, QUOTES, "Two quotes?")
+    editor = await draw(user, DocsPageEditor, shared_context, PAGE)
+    dispatcher = get_signal_dispatcher()
+    session = SignalPeer(dispatcher)
+    session.subscribe(DocsCommentsChanged, lambda signal: deliver(editor, shared_context, signal))
+    try:
+        await ReplyToCommentTool().run(FarmhandContext(), id=thread.id, text="On purpose, to show the rule.")
+        await user.should_see("On purpose, to show the rule.")
+
+        await ResolveCommentTool().run(FarmhandContext(), id=thread.id)
+        await user.should_not_see(marker=f"docs-thread-{thread.id}")
+    finally:
+        dispatcher.unregister(session)
