@@ -16,8 +16,9 @@ from haybale_docs_review.docsite.anchors import (
     chapter_of,
     selection_anchor,
 )
-from haybale_docs_review.docsite.blocks import Block, Snippet
+from haybale_docs_review.docsite.blocks import Block, Snippet, directive_lines, splice
 from haybale_docs_review.docsite.page import Page, RenderedBlock
+from haybale_docs_review.editors.page_edit import ask_unsaved
 from haybale_docs_review.editors.page_style import PAGE_CLASS, PAGE_CSS, WITH_SIDE_CLASS
 from haybale_docs_review.editors.page_threads import (
     KEEP_SELECTION,
@@ -29,13 +30,14 @@ from haybale_docs_review.editors.page_threads import (
 )
 from haybale_docs_review.signals import DocsCommentsChanged, RevealDocsPage
 from haybale_docs_review.states.docs_comments_state import CommentsUnreadable, DocsCommentsState, Placement
-from haybale_docs_review.states.docs_site_state import DocsSiteState, SiteUnreadable
+from haybale_docs_review.states.docs_site_state import DocsSiteState, PageChangedOnDisk, SiteUnreadable
 from haywire.api import Refusal
 from haywire.api.workbench import (
     BaseEditor,
     EditorWrapper,
     OpenBehavior,
     RevealSource,
+    Save,
     SessionContext,
     Signal,
     SlotName,
@@ -130,6 +132,13 @@ class DocsPageEditor(BaseEditor):
     block they point at; reply to them or resolve them there. A thread whose text and
     heading are gone from the page is listed at the top as outdated. Resolved threads are
     hidden until you show them from the toolbar, which also clears them.
+
+    **Editing.** Hover a block and click its pencil, or double-click the block, to edit its
+    lines; several blocks may be open at once. Save (Ctrl+S, or the toolbar's save button)
+    writes them all to the file, every other line as it was, and the page shows them
+    rendered again; a block's ✕ drops its changes. A tab with unsaved changes is marked, and
+    asks before it closes. A block that embeds a file (`--8<--`) is not edited here, and a
+    generated page (one git ignores: a docs build makes it) is read-only.
     """
 
     def __init__(self, wrapper: EditorWrapper) -> None:
@@ -147,6 +156,18 @@ class DocsPageEditor(BaseEditor):
         self._draft: Draft | None = None
         self._actions = ThreadActions(reply=self._reply, resolve=self._resolve, reopen=self._reopen)
         self._show_resolved = False
+        # The buffer: the file's text the tab read, and the blocks open for editing, each by
+        # its first line, with the text in its editor.
+        self._base = ""
+        self._open: dict[int, str] = {}
+        self._directives: set[int] = set()
+        self._generated = False
+        self._dark = True
+        self._bodies: dict[int, Element] = {}
+        self._edit_bar: Element | None = None
+        self._save_button: Element | None = None
+        self._unsaved = False
+        self._held: tuple[DocsSiteState, str, str] | None = None
 
     @property
     def path(self) -> str | None:
@@ -199,9 +220,11 @@ class DocsPageEditor(BaseEditor):
 
     def draw(self, context: SessionContext, container: Element) -> None:
         self._context = context
-        self._rows, self._threads, self._composers = {}, {}, {}
-        self._page = self._root = self._toolbar = self._outdated = self._column = None
+        self._rows, self._threads, self._composers, self._bodies = {}, {}, {}, {}
+        self._root = self._toolbar = self._outdated = self._column = None
+        self._edit_bar = self._save_button = None
         self._beside = self._side = False
+        self._dark = "light" not in (context.active_workbench_theme_key or "dark")
         path = self.path
         site = context.app_data.get(DocsSiteState)
         with container:
@@ -213,12 +236,15 @@ class DocsPageEditor(BaseEditor):
                     hui.fitted_path(Path(path) if path else None, text="No page").classes(
                         "hw-hint font-mono flex-1"
                     )
+                    self._edit_bar = ui.row().classes("items-center no-wrap gap-1")
                     self._toolbar = ui.row().classes("items-center no-wrap gap-1")
                 if site is None or path is None:
                     hui.empty_state("The docs review is not enabled", icon=hui.icon.library_docs)
                     return
                 try:
-                    page = site.page(path)
+                    # Unsaved changes keep the page they were made on: a redraw (a theme, say)
+                    # draws them again as they were.
+                    page = self._page if self._keeps(path) else site.page(path)
                 except SiteUnreadable as exc:
                     hui.error_label(str(exc)).classes("p-2").mark("docs-page-unreadable")
                     return
@@ -227,16 +253,29 @@ class DocsPageEditor(BaseEditor):
                         "This page is not in the checkout", icon=hui.icon.library_docs, hint=path
                     ).mark("docs-page-missing")
                     return
-                self._page = page
-                self._draw_page(context, site, page)
+                if page is not self._page:
+                    self._take(page)
+                self._generated = site.is_generated(path)
+                self._draw_page(site, page)
+        self._draw_edit_bar()
         self._draw_threads()
         line = site.take_line(context.session_id, page.path)
         if line is not None:
             self._scroll_to(line)
 
-    def _draw_page(self, context: SessionContext, site: DocsSiteState, page: Page) -> None:
+    def _keeps(self, path: str) -> bool:
+        """Whether the tab draws the page it holds rather than the disk's: while it has unsaved changes."""
+        return self._page is not None and self._page.path == path and self._dirty()
+
+    def _take(self, page: Page) -> None:
+        """Make ``page`` the one the tab shows and edits; a block stays open only if its lines are the same."""
+        sources = {rendered.block.start: rendered.block.source for rendered in page.blocks}
+        self._open = {start: text for start, text in self._open.items() if sources.get(start) == text}
+        self._page, self._base = page, page.text
+        self._directives = directive_lines(page.text)
+
+    def _draw_page(self, site: DocsSiteState, page: Page) -> None:
         ui.html(f"<style>{PAGE_CSS}</style>", sanitize=False).classes("hidden")
-        dark = "light" not in (context.active_workbench_theme_key or "dark")
         with (
             ui.scroll_area()
             .classes("flex-1 w-full")
@@ -248,10 +287,11 @@ class DocsPageEditor(BaseEditor):
             with column:
                 self._outdated = ui.column().classes("w-full gap-1 hw-docs-outdated")
                 for rendered in page.blocks:
-                    self._rows[rendered.block.start] = self._draw_block(site, rendered, dark)
+                    self._rows[rendered.block.start] = self._draw_block(site, rendered)
 
-    def _draw_block(self, site: DocsSiteState, rendered: RenderedBlock, dark: bool) -> Element:
+    def _draw_block(self, site: DocsSiteState, rendered: RenderedBlock) -> Element:
         block = rendered.block
+        editable = self._editable(block)
         row = ui.row().classes("w-full no-wrap gap-0 hw-docs-block").mark(f"docs-block-{block.start}")
         with row:
             with ui.column().classes("hw-docs-gutter items-end gap-0"):
@@ -263,21 +303,220 @@ class DocsPageEditor(BaseEditor):
                 ).on(
                     "click", lambda e, b=block: self._open_draft(b, e.args), js_handler=SEND_SELECTION
                 ).mark(f"docs-comment-{block.start}")
-            with ui.column().classes("flex-1 min-w-0 gap-0 hw-docs-body"):
-                if rendered.error is not None:
-                    hui.error_label(rendered.error).mark("docs-block-error")
-                elif block.mermaid is not None:
-                    ui.mermaid(block.mermaid, config={"theme": "dark" if dark else "default"}).classes(
-                        "w-full"
-                    )
-                else:
-                    ui.html(rendered.html).classes("hw-doc w-full")
-                for snippet, file in zip(block.snippets, rendered.snippet_files, strict=True):
-                    self._draw_snippet(site, snippet, file)
+                if editable:
+                    hui.icon_action(
+                        hui.icon.edit,
+                        tooltip=f"Edit lines {block.start}–{block.end}",
+                        on_click=lambda _e=None, s=block.start: self._open_block(s),
+                    ).classes("hw-docs-edit").mark(f"docs-edit-{block.start}")
+            body = ui.column().classes("flex-1 min-w-0 gap-0 hw-docs-body").mark(f"docs-body-{block.start}")
+            if editable:
+                body.on("dblclick", lambda _e=None, s=block.start: self._open_block(s))
+            self._bodies[block.start] = body
+            with body:
+                self._draw_body(site, rendered)
             with ui.column().classes("hw-docs-side gap-1"):
                 self._threads[block.start] = ui.column().classes("w-full gap-1")
                 self._composers[block.start] = ui.column().classes("w-full gap-1")
         return row
+
+    def _draw_body(self, site: DocsSiteState, rendered: RenderedBlock) -> None:
+        """A block's body: its editor while it is open, else the block as the site renders it."""
+        block = rendered.block
+        if block.start in self._open:
+            self._draw_block_editor(block)
+            return
+        if rendered.error is not None:
+            hui.error_label(rendered.error).mark("docs-block-error")
+        elif block.mermaid is not None:
+            ui.mermaid(block.mermaid, config={"theme": "dark" if self._dark else "default"}).classes(
+                "w-full"
+            )
+        else:
+            ui.html(rendered.html).classes("hw-doc w-full")
+        for snippet, file in zip(block.snippets, rendered.snippet_files, strict=True):
+            self._draw_snippet(site, snippet, file)
+
+    # -- editing ---------------------------------------------------------------
+
+    def _site(self) -> DocsSiteState | None:
+        return self._context.app_data.get(DocsSiteState) if self._context is not None else None
+
+    def _editable(self, block: Block) -> bool:
+        """Whether ``block`` opens for editing: not on a generated page, and holding no ``--8<--`` line (4 a)."""
+        if self._generated:
+            return False
+        return not any(block.start <= line <= block.end for line in self._directives)
+
+    def _draw_edit_bar(self) -> None:
+        """The toolbar's editing controls: what the page is, and the save button while there is something to save."""
+        bar = self._edit_bar
+        if bar is None:
+            return
+        bar.clear()
+        if self._page is None:
+            return
+        with bar:
+            if self._generated:
+                hui.tag("Generated: read-only").tooltip(
+                    "git ignores this page: a docs build makes it, and would overwrite an edit"
+                ).mark("docs-generated")
+            self._save_button = hui.icon_action(
+                hui.icon.save, tooltip="Save", on_click=self._save, command=Save
+            ).mark("docs-save")
+            self._save_button.set_visibility(self._unsaved)
+
+    def _draw_block_editor(self, block: Block) -> None:
+        with ui.row().classes("w-full no-wrap items-start gap-1 hw-docs-editing"):
+            with ui.element("div").classes("hw-cm-isolate flex-1 min-w-0"):
+                ui.codemirror(
+                    self._open[block.start],
+                    language="Markdown",
+                    theme="vscodeDark" if self._dark else "vscodeLight",
+                    line_wrapping=True,
+                    on_change=lambda e, s=block.start: self._edit_block(s, e.value),
+                ).classes("hw-docs-cm").style("height: auto").mark(f"docs-editor-{block.start}")
+            hui.icon_action(
+                hui.icon.close,
+                tooltip="Close these lines, dropping their changes",
+                on_click=lambda _e=None, s=block.start: self._close_block(s),
+            ).mark(f"docs-editor-close-{block.start}")
+
+    def _rendered(self, start: int) -> RenderedBlock | None:
+        page = self._page
+        return next((r for r in page.blocks if r.block.start == start), None) if page is not None else None
+
+    def _open_block(self, start: int) -> None:
+        """Show the block's lines in an editor in place of the block (decision 2)."""
+        rendered, site = self._rendered(start), self._site()
+        if start in self._open or rendered is None or site is None or not self._editable(rendered.block):
+            return
+        self._open[start] = rendered.block.source
+        self._redraw_body(site, rendered)
+
+    def _close_block(self, start: int) -> None:
+        """Close an open block, dropping its changes."""
+        rendered, site = self._rendered(start), self._site()
+        if self._open.pop(start, None) is None or rendered is None or site is None:
+            return
+        self._redraw_body(site, rendered)
+        self._changed()
+
+    def _redraw_body(self, site: DocsSiteState, rendered: RenderedBlock) -> None:
+        """Draw one block's body again, in place, so the tab keeps its scroll."""
+        body = self._bodies.get(rendered.block.start)
+        if body is None:
+            return
+        body.clear()
+        with body:
+            self._draw_body(site, rendered)
+
+    def _edit_block(self, start: int, text: Any) -> None:
+        if isinstance(text, str) and start in self._open:
+            self._open[start] = text
+            self._changed()
+
+    def _dirty(self) -> bool:
+        """Whether the buffer differs from the file's text the tab read."""
+        page = self._page
+        if page is None:
+            return False
+        sources = {rendered.block.start: rendered.block.source for rendered in page.blocks}
+        return any(text != sources.get(start) for start, text in self._open.items())
+
+    def _buffer(self) -> str:
+        """The file as the tab would write it: its text, each open block's lines spliced in."""
+        page = self._page
+        if page is None:
+            return self._base
+        edits = {
+            (rendered.block.start, rendered.block.end): self._open[rendered.block.start]
+            for rendered in page.blocks
+            if rendered.block.start in self._open
+        }
+        return splice(self._base, edits)
+
+    def _changed(self) -> None:
+        """Mark the tab, and hold the page in ``DocsSiteState``, while the buffer differs from the file."""
+        unsaved = self._dirty()
+        if self._save_button is not None:
+            self._save_button.set_visibility(unsaved)
+        if unsaved == self._unsaved:
+            return
+        self._unsaved = unsaved
+        self.wrapper.set_dirty(unsaved, refresh=True)
+        site, path = self._site(), self.path
+        if self._held is not None:
+            held_site, session_id, held_path = self._held
+            held_site.release(session_id, held_path)
+            self._held = None
+        if unsaved and site is not None and path is not None and self._context is not None:
+            site.hold(self._context.session_id, path)
+            self._held = (site, self._context.session_id, path)
+
+    @react_on(Save)
+    def _on_save(self, context: SessionContext, event: Save) -> None:
+        """Save the tab's changes (Ctrl+S)."""
+        self._save()
+
+    def _save(self) -> bool:
+        """Write the buffer to the page in one write, then show the page as the file now is.
+
+        Returns:
+            Whether the page holds the buffer now: saved, or nothing to save.
+        """
+        site, path, page = self._site(), self.path, self._page
+        if site is None or path is None or page is None or self._generated:
+            return False
+        if not self._dirty():
+            return True
+        text = self._buffer()
+        try:
+            site.write(path, text, over=self._base)
+        except PageChangedOnDisk as exc:
+            self._notify(exc.message, "warning")
+            return False
+        except (OSError, ValueError) as exc:
+            self._notify(f"Save failed: {exc}", "negative")
+            return False
+        self._open.clear()
+        self._base = text
+        self._changed()
+        self._reload()
+        self._notify(f"Saved {Path(path).name}", "positive")
+        return True
+
+    def _reload(self) -> None:
+        """Show the page as the file now is: its blocks drawn again, the buffer made from it."""
+        site, path = self._site(), self.path
+        if site is None or path is None:
+            return
+        self.wrapper.redraw()
+
+    def _notify(self, message: str, kind: str) -> None:
+        """Tell the person, from the tab: a command or a signal may arrive outside any element's context."""
+        root = self._root
+        if root is None or root.is_deleted:
+            return
+        with root:
+            ui.notify(message, type=kind)
+
+    def _drop(self) -> None:
+        """Drop the tab's unsaved changes."""
+        self._open.clear()
+        self._changed()
+
+    async def handle_close_request(self) -> bool:
+        """Ask before closing a tab with unsaved changes: save them, drop them, or stay."""
+        if not self._dirty():
+            return True
+        choice = await ask_unsaved(self._root, "Save changes before closing?", "Save & Close")
+        if choice == "cancel":
+            return False
+        if choice == "save":
+            return self._save()
+        self._drop()
+        return True
 
     def _draw_snippet(self, site: DocsSiteState, snippet: Snippet, file: Path | None) -> None:
         with (
@@ -529,8 +768,14 @@ class DocsPageEditor(BaseEditor):
         return True
 
     def cleanup(self) -> None:
+        if self._held is not None:
+            site, session_id, path = self._held
+            site.release(session_id, path)
+            self._held = None
         self._context = None
-        self._rows, self._threads, self._composers = {}, {}, {}
+        self._rows, self._threads, self._composers, self._bodies = {}, {}, {}, {}
         self._page = self._root = self._toolbar = self._outdated = self._column = None
+        self._edit_bar = self._save_button = None
         self._beside = self._side = False
         self._draft = None
+        self._open = {}

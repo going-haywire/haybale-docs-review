@@ -5,12 +5,14 @@ from __future__ import annotations
 import os
 import shutil
 import subprocess
-from collections.abc import Iterator
+from collections.abc import AsyncGenerator, Iterator
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
 import pytest
+from nicegui.testing import User
+from nicegui.testing.user_simulation import user_simulation
 
 import haywire.core.di.context as ambient
 
@@ -126,3 +128,24 @@ def repo(checkout: Path) -> Path:
     git(checkout, "add", "-A")
     git(checkout, "commit", "-q", "-m", "The fixture site")
     return checkout
+
+
+@pytest.fixture
+def anyio_backend() -> str:
+    return "asyncio"
+
+
+@pytest.fixture
+async def user() -> AsyncGenerator[User, None]:
+    """A simulated browser page for the editors (``editor_harness.draw``)."""
+    async with user_simulation() as u:
+        yield u
+
+
+@pytest.fixture
+def context(checkout: Path) -> Any:
+    """A session context on the fixture checkout, its states built alone."""
+    from editor_harness import Context
+    from haybale_docs_review.states.docs_site_state import DocsSiteState
+
+    return Context(DocsSiteState())

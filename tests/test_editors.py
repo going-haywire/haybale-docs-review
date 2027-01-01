@@ -6,15 +6,13 @@ they publish to records what they ask for, as the studio's session would carry i
 
 from __future__ import annotations
 
-from collections.abc import AsyncGenerator, Callable
 from pathlib import Path
 from typing import Any
 
 import pytest
-from nicegui import ui
 from nicegui.testing import User
-from nicegui.testing.user_simulation import user_simulation
 
+from editor_harness import Context, deliver, draw
 from haybale_docs_review.docsite.anchors import Anchor
 from haybale_docs_review.editors.docs_menu_editor import DocsMenuEditor
 from haybale_docs_review.editors.docs_page_editor import DocsPageEditor
@@ -23,84 +21,9 @@ from haybale_docs_review.signals import DocsCommentsChanged, RevealDocsPage
 from haybale_docs_review.states.docs_comments_state import DocsCommentsState
 from haybale_docs_review.states.docs_site_state import DocsSiteState
 from haywire.api.workbench import AccessTier, OpenBehavior, RevealSource, SessionContext, SlotName
-from haywire.core.session.handlers import discover_handlers, discover_reveal_handlers
+from haywire.core.session.handlers import discover_reveal_handlers
 
 pytestmark = [pytest.mark.unit, pytest.mark.timeout(60)]
-
-
-@pytest.fixture
-def anyio_backend() -> str:
-    return "asyncio"
-
-
-@pytest.fixture
-async def user() -> AsyncGenerator[User, None]:
-    async with user_simulation() as u:
-        yield u
-
-
-class Session:
-    """Records what the editors publish."""
-
-    def __init__(self) -> None:
-        self.published: list[Any] = []
-
-    def publish(self, signal: Any) -> None:
-        self.published.append(signal)
-
-
-class Context:
-    """The parts of a session context the docs editors read and write."""
-
-    def __init__(self, state: DocsSiteState, comments: DocsCommentsState | None = None) -> None:
-        self.app_data: dict[type, Any] = {
-            DocsSiteState: state,
-            DocsCommentsState: comments or DocsCommentsState(),
-        }
-        self.session_id = "session-1"
-        self.principal: str | None = None
-        self.session = Session()
-        self.active_file: Path | None = None
-        self.active_workbench_theme_key = "dark"
-
-
-class Wrapper:
-    """A tab's handle, bound as the studio binds it: ``<editor key>::<page>``."""
-
-    def __init__(self, binding_id: str | None) -> None:
-        key = "haybale-docs-review:editor:Editor"
-        self.editor_binding_id = f"{key}::{binding_id}" if binding_id else key
-        self.redraw: Callable[[], None] = lambda: None
-
-
-async def draw(user: User, cls: type, context: Context, binding_id: str | None = None) -> Any:
-    """Open one editor of ``cls`` in a simulated page, drawn and redrawn as a slot does."""
-    drawn: list[Any] = []
-
-    @ui.page("/")
-    def page() -> None:
-        wrapper = Wrapper(binding_id)
-        editor = cls(wrapper)
-        container = ui.column()
-
-        def redraw() -> None:
-            container.clear()
-            editor.draw(context, container)
-
-        wrapper.redraw = redraw
-        editor.draw(context, container)
-        drawn.append(editor)
-
-    await user.open("/")
-    return drawn[0]
-
-
-def deliver(editor: Any, context: Context, signal: Any) -> None:
-    """Hand ``signal`` to the editor's handlers, as the studio's session bus does."""
-    for binding in discover_handlers(type(editor)).get(type(signal), []):
-        getattr(editor, binding.method_name)(context, signal)
-        if binding.kind == "redraw_on":
-            editor.wrapper.redraw()
 
 
 def inside(user: User, marker: str, container: str) -> bool:
@@ -114,11 +37,6 @@ def reveal(context: Context, signal: RevealDocsPage) -> bool:
     """Offer ``signal`` to the page editor's reveal hook, as the studio's shell does."""
     name = discover_reveal_handlers(DocsPageEditor)[RevealDocsPage]
     return getattr(DocsPageEditor, name)(context, signal)
-
-
-@pytest.fixture
-def context(checkout: Path) -> Context:
-    return Context(DocsSiteState())
 
 
 def test_the_menu_sits_in_action_and_the_pages_open_a_tab_each_in_edit_for_editors() -> None:
