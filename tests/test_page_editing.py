@@ -8,14 +8,20 @@ and 35 (``test_docsite_blocks``).
 from __future__ import annotations
 
 import asyncio
+import json
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
+from typing import Any
 
 import pytest
 from nicegui.testing import User
 
-from conftest import GENERATED
+from conftest import GENERATED, git
 from editor_harness import Context, deliver, draw
 from haybale_docs_review.editors.docs_page_editor import DocsPageEditor
+from haybale_docs_review.editors.page_style import CHANGED_CLASS
+from haybale_docs_review.signals import DocsPageChanged
 from haybale_docs_review.states.docs_site_state import DocsSiteState
 from haywire.api.workbench import Save
 
@@ -319,3 +325,240 @@ async def test_the_raw_mode_of_a_generated_page_is_read_only(user: User, repo: P
 
     (raw,) = user.find(marker="docs-raw").elements
     assert not raw.enabled
+
+
+# -- the watch (20 a) ----------------------------------------------------------
+
+
+def change_on_disk(checkout: Path, old: str, new: str, page: str = PAGE) -> str:
+    """Change the page as another program would; the size changes too, so its stamp does."""
+    file = checkout / page
+    text = file.read_text(encoding="utf-8").replace(old, new, 1)
+    file.write_text(text, encoding="utf-8")
+    return text
+
+
+async def test_a_change_on_disk_redraws_a_clean_tab_when_it_is_shown(
+    user: User, context: Context, checkout: Path
+) -> None:
+    editor = await draw(user, DocsPageEditor, context, PAGE)
+    change_on_disk(checkout, "A quote.", "A quote changed elsewhere.")
+
+    editor.on_focus(context)
+
+    await user.should_see("A quote changed elsewhere.")
+    await user.should_not_see(marker="docs-changed-on-disk")
+
+
+async def test_a_shown_tab_takes_a_change_on_disk_within_a_second(
+    user: User, context: Context, checkout: Path
+) -> None:
+    editor = await draw(user, DocsPageEditor, context, PAGE)
+    editor.on_focus(context)
+
+    change_on_disk(checkout, "A quote.", "A quote changed elsewhere.")
+
+    await user.should_see("A quote changed elsewhere.", retries=30)
+
+
+async def test_a_hidden_tab_takes_a_change_on_disk_once_it_is_shown_again(
+    user: User, context: Context, checkout: Path
+) -> None:
+    editor = await draw(user, DocsPageEditor, context, PAGE)
+    editor.on_focus(context)
+    editor.on_blur(context)
+
+    change_on_disk(checkout, "A quote.", "A quote changed elsewhere.")
+    await asyncio.sleep(1.5)
+    await user.should_not_see("A quote changed elsewhere.")
+
+    editor.on_focus(context)
+    await user.should_see("A quote changed elsewhere.")
+
+
+async def test_over_unsaved_changes_a_change_on_disk_shows_changed_on_disk(
+    user: User, context: Context, checkout: Path
+) -> None:
+    editor = await page_with_a_quote_changed(user, context)
+    elsewhere = change_on_disk(checkout, "# The page", "# The page, renamed elsewhere")
+
+    editor.on_focus(context)
+
+    await user.should_see(marker="docs-changed-on-disk")
+    (cm,) = user.find(marker="docs-editor-10").elements
+    assert cm.value.startswith("> A changed quote.")
+    save(editor, context)
+    assert (checkout / PAGE).read_text(encoding="utf-8") == elsewhere
+    assert editor.wrapper.dirty
+
+
+async def test_reload_from_disk_drops_the_tabs_changes(user: User, context: Context, checkout: Path) -> None:
+    editor = await page_with_a_quote_changed(user, context)
+    elsewhere = change_on_disk(checkout, "# The page", "# The page, renamed elsewhere")
+    editor.on_focus(context)
+    await user.should_see(marker="docs-changed-on-disk")
+
+    user.find(marker="docs-reload-from-disk").click()
+
+    await user.should_not_see(marker="docs-changed-on-disk")
+    await user.should_not_see(marker="docs-editor-10")
+    await user.should_see("The page, renamed elsewhere")
+    assert not editor.wrapper.dirty
+    assert not site_of(context).unsaved(PAGE)
+    assert (checkout / PAGE).read_text(encoding="utf-8") == elsewhere
+
+
+async def test_save_anyway_writes_the_tabs_changes_over_the_other(
+    user: User, context: Context, checkout: Path
+) -> None:
+    before = (checkout / PAGE).read_text(encoding="utf-8")
+    editor = await page_with_a_quote_changed(user, context)
+    change_on_disk(checkout, "# The page", "# The page, renamed elsewhere")
+    editor.on_focus(context)
+    await user.should_see(marker="docs-changed-on-disk")
+
+    user.find(marker="docs-save-anyway").click()
+
+    assert (checkout / PAGE).read_text(encoding="utf-8") == before.replace("A quote.", "A changed quote.")
+    await user.should_not_see(marker="docs-changed-on-disk")
+    assert not editor.wrapper.dirty
+
+
+async def test_a_change_of_mkdocs_yml_alone_keeps_the_unsaved_changes_without_a_banner(
+    user: User, context: Context, checkout: Path
+) -> None:
+    editor = await page_with_a_quote_changed(user, context)
+    change_on_disk(checkout, "Fixture Docs", "Fixture Docs, renamed", page="mkdocs.yml")
+
+    editor.on_focus(context)
+
+    await user.should_not_see(marker="docs-changed-on-disk")
+    await user.should_see(marker="docs-editor-10")
+    save(editor, context)
+    assert "A changed quote." in (checkout / PAGE).read_text(encoding="utf-8")
+
+
+async def test_the_tab_puts_the_block_in_sight_back_after_drawing_the_page_again(
+    user: User, context: Context, checkout: Path
+) -> None:
+    """The scroll itself is the browser's (the live check); the tab asks for it, by the block's text."""
+    editor = await draw(user, DocsPageEditor, context, PAGE)
+    scripts: list[str] = []
+    editor._root.client.run_javascript = lambda code, **_: scripts.append(code)  # type: ignore[union-attr]
+    change_on_disk(checkout, "A quote.", "A quote changed elsewhere.")
+
+    editor.on_focus(context)
+
+    await user.should_see("A quote changed elsewhere.")
+    assert any("hwDocsPlaces" in script and json.dumps(PAGE) in script for script in scripts)
+
+
+# -- the marks and the branch --------------------------------------------------
+
+
+def is_marked(user: User, start: int) -> bool:
+    (bar,) = user.find(marker=f"docs-changed-{start}").elements
+    return CHANGED_CLASS in bar.classes
+
+
+async def test_the_blocks_changed_since_the_last_commit_are_marked(user: User, repo: Path) -> None:
+    change_on_disk(repo, "> A second quote.", "> A second quote, changed.")
+
+    await draw(user, DocsPageEditor, Context(DocsSiteState()), PAGE)
+
+    assert is_marked(user, 10)
+    assert not is_marked(user, 1)
+    assert not is_marked(user, 18)
+
+
+async def test_a_save_marks_the_block_it_changed(user: User, repo: Path) -> None:
+    context = Context(DocsSiteState())
+    editor = await page_with_a_quote_changed(user, context)
+    assert not is_marked(user, 10)
+
+    save(editor, context)
+
+    assert is_marked(user, 10)
+
+
+async def test_the_marks_follow_a_commit_in_place(user: User, repo: Path) -> None:
+    """Decision 4: the watch sees ``HEAD`` move, and the blocks stay the elements they were."""
+    change_on_disk(repo, "> A second quote.", "> A second quote, changed.")
+    context = Context(DocsSiteState())
+    editor = await draw(user, DocsPageEditor, context, PAGE)
+    (block,) = user.find(marker="docs-block-10").elements
+
+    git(repo, "commit", "-q", "-am", "Change a quote")
+    editor.on_focus(context)
+
+    assert not is_marked(user, 10)
+    assert user.find(marker="docs-block-10").elements == {block}
+
+
+async def test_the_tab_warns_on_the_default_branch(user: User, repo: Path) -> None:
+    await draw(user, DocsPageEditor, Context(DocsSiteState()), PAGE)
+
+    await user.should_see(marker="docs-page-branch-warning")
+
+
+async def test_the_tab_does_not_warn_on_another_branch(user: User, repo: Path) -> None:
+    git(repo, "checkout", "-q", "-b", "docs/review")
+
+    await draw(user, DocsPageEditor, Context(DocsSiteState()), PAGE)
+
+    await user.should_not_see(marker="docs-page-branch-warning")
+
+
+# -- every session -------------------------------------------------------------
+
+
+@pytest.fixture
+def shared_context(library_system: Any, checkout: Path) -> Context:
+    """A session context holding the app's own states, the ones every session and the agent reach."""
+    from haywire.api.workbench import FarmhandContext
+    from haybale_docs_review.states.docs_comments_state import DocsCommentsState
+
+    tools = FarmhandContext()
+    return Context(tools.state(DocsSiteState), tools.state(DocsCommentsState))
+
+
+@contextmanager
+def tab_hears(editor: DocsPageEditor, context: Context) -> Iterator[None]:
+    """The tab's session: it delivers ``DocsPageChanged`` to the tab, as the studio's bus does."""
+    from haywire.core.di.context import get_signal_dispatcher
+    from haywire.core.signals.peer import SignalPeer
+
+    dispatcher = get_signal_dispatcher()
+    session = SignalPeer(dispatcher)
+    session.subscribe(DocsPageChanged, lambda signal: deliver(editor, context, signal))
+    try:
+        yield
+    finally:
+        dispatcher.unregister(session)
+
+
+@pytest.mark.integration
+async def test_a_write_in_another_session_redraws_a_clean_tab(
+    user: User, shared_context: Context, checkout: Path
+) -> None:
+    editor = await draw(user, DocsPageEditor, shared_context, PAGE)
+    site = site_of(shared_context)
+    with tab_hears(editor, shared_context):
+        text = site.read(PAGE)
+        assert text is not None
+        site.write(PAGE, text.replace("A quote.", "A quote from another window."), over=text)
+
+        await user.should_see("A quote from another window.")
+
+
+@pytest.mark.integration
+async def test_the_tabs_own_save_comes_back_as_no_change(
+    user: User, shared_context: Context, checkout: Path
+) -> None:
+    editor = await page_with_a_quote_changed(user, shared_context)
+    with tab_hears(editor, shared_context):
+        save(editor, shared_context)
+
+        await user.should_see("A changed quote.")
+        await user.should_not_see(marker="docs-changed-on-disk")
+    assert not editor.wrapper.dirty

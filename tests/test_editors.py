@@ -12,6 +12,7 @@ from typing import Any
 import pytest
 from nicegui.testing import User
 
+from conftest import git
 from editor_harness import Context, deliver, draw
 from haybale_docs_review.docsite.anchors import Anchor
 from haybale_docs_review.editors.docs_menu_editor import DocsMenuEditor
@@ -462,3 +463,44 @@ async def test_an_open_tab_shows_the_agents_reply_and_hides_the_thread_it_resolv
         await user.should_not_see(marker=f"docs-thread-{thread.id}")
     finally:
         dispatcher.unregister(session)
+
+
+# -- the branch (13 a) ---------------------------------------------------------
+
+
+@pytest.mark.anyio
+async def test_the_menu_shows_the_checkout_and_its_branch_and_warns_on_the_default_one(
+    user: User, repo: Path
+) -> None:
+    await draw(user, DocsMenuEditor, Context(DocsSiteState()))
+
+    await user.should_see(f"{repo.name} · master")
+    await user.should_see(marker="docs-branch-warning")
+
+
+@pytest.mark.anyio
+async def test_the_menu_does_not_warn_on_another_branch(user: User, repo: Path) -> None:
+    git(repo, "checkout", "-q", "-b", "docs/review")
+
+    await draw(user, DocsMenuEditor, Context(DocsSiteState()))
+
+    await user.should_see(f"{repo.name} · docs/review")
+    await user.should_not_see(marker="docs-branch-warning")
+
+
+@pytest.mark.anyio
+async def test_the_menus_branch_follows_a_checkout(user: User, repo: Path) -> None:
+    await draw(user, DocsMenuEditor, Context(DocsSiteState()))
+
+    git(repo, "checkout", "-q", "-b", "docs/review")
+
+    await user.should_see(f"{repo.name} · docs/review", retries=40)
+    await user.should_not_see(marker="docs-branch-warning")
+
+
+@pytest.mark.anyio
+async def test_a_checkout_that_is_no_repository_shows_no_branch(user: User, context: Context) -> None:
+    await draw(user, DocsMenuEditor, context)
+
+    await user.should_see("Fixture Docs")
+    await user.should_not_see(marker="docs-branch")

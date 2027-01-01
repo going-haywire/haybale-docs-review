@@ -17,6 +17,8 @@ from __future__ import annotations
 
 PAGE_CLASS = "hw-docs-page"
 WITH_SIDE_CLASS = "hw-docs-with-side"
+CHANGED_CLASS = "hw-docs-changed"
+"""A block's bar with this class marks the block as changed since the last commit."""
 _SCOPE = f".{PAGE_CLASS}.{PAGE_CLASS}"
 
 _ADMONITION_TONES = {
@@ -65,6 +67,11 @@ PAGE_CSS = f"""
 {_SCOPE} .hw-docs-block:hover .hw-docs-comment, {_SCOPE} .hw-docs-block:hover .hw-docs-edit,
 {_SCOPE} .hw-docs-block .hw-docs-comment:focus-visible,
 {_SCOPE} .hw-docs-block .hw-docs-edit:focus-visible {{ visibility: visible; }}
+/* The bar beside a block that differs from the last commit; room kept for it on every block. */
+{_SCOPE} .hw-docs-block .hw-docs-bar {{
+  width: 3px; flex-shrink: 0; align-self: stretch; margin: 3px 6px 3px 0; border-radius: 2px;
+}}
+{_SCOPE} .hw-docs-block .hw-docs-bar.{CHANGED_CLASS} {{ background: var(--hw-info); }}
 /* A block open for editing: its lines in an editor as high as they are. */
 {_SCOPE} .hw-docs-block .hw-docs-editing {{ padding: 2px 0 4px; }}
 {_SCOPE} .hw-docs-block .hw-docs-cm {{
