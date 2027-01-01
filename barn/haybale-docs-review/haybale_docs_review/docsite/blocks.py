@@ -26,6 +26,8 @@ FRONT_MATTER = re.compile(r"\A---\n.*?\n---\n", re.S)
 _ADMONITION = re.compile(r"^\s*(!!!|\?\?\?\+?) ")
 _SNIPPET = re.compile(r"""^\s*-+8<-+\s+(["'])(?P<target>[^"']+)\1\s*$""")
 """A one-line ``--8<-- "file:section"`` of ``pymdownx.snippets``; ``;--8<--`` is escaped."""
+_SNIPPET_MARK = re.compile(r"^\s*-+8<-+\s*$")
+"""The bare ``--8<--`` line that opens and closes the block form, the files it embeds between."""
 _ATTR_LIST = re.compile(r"\s*\{[^}]*\}\s*$")
 """An ``attr_list`` at the end of a heading (``## Rules {#rules}``), which the page does not show."""
 
@@ -169,3 +171,47 @@ def _snippets(chunk: list[str], first: int) -> tuple[Snippet, ...]:
         file, _, section = match.group("target").partition(":")
         found.append(Snippet(number, line.strip(), file, section))
     return tuple(found)
+
+
+def directive_lines(text: str) -> set[int]:
+    """Return the 1-based lines of ``text`` that belong to a ``--8<--`` directive.
+
+    Both forms of ``pymdownx.snippets``: a one-line ``--8<-- "file"``, and the block form,
+    a bare ``--8<--`` line, the files it embeds one per line, and the bare line that closes
+    it. An opening line with no closing one is a directive line alone. Lines are counted as
+    the block map counts them, so a block holds a directive when one of its lines is here.
+    """
+    lines = text.splitlines()
+    found: set[int] = set()
+    opened: int | None = None
+    for number, line in enumerate(lines, start=1):
+        if _SNIPPET_MARK.match(line):
+            if opened is None:
+                opened = number
+            else:
+                found.update(range(opened, number + 1))
+                opened = None
+        elif opened is None and _SNIPPET.match(line):
+            found.add(number)
+    if opened is not None:
+        found.add(opened)
+    return found
+
+
+def splice(text: str, edits: dict[tuple[int, int], str]) -> str:
+    """Return ``text`` with lines replaced, every other character left as it was.
+
+    Args:
+        text: The whole file.
+        edits: For each ``(start, end)`` range of lines, 1-based and inclusive, as a
+            ``Block`` numbers them, its new lines, joined by newlines. The ranges must not
+            overlap; they are spliced from the last to the first, so the numbers hold.
+    """
+    lines = text.splitlines(keepends=True)
+    for (start, end), new in sorted(edits.items(), reverse=True):
+        last = lines[end - 1]
+        ending = last[len(last.splitlines()[0]) :]
+        replacement = [line + "\n" for line in new.split("\n")]
+        replacement[-1] = replacement[-1][:-1] + ending
+        lines[start - 1 : end] = replacement
+    return "".join(lines)

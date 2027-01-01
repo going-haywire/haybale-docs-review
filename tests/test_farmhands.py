@@ -9,13 +9,12 @@ from __future__ import annotations
 
 import asyncio
 import json
-from collections.abc import Iterator
-from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
 import pytest
 
+from conftest import sessions
 from haybale_docs_review.docsite.anchors import Anchor
 from haybale_docs_review.farmhands.comments import (
     GetCommentTool,
@@ -54,24 +53,6 @@ def refused(tool: type[Farmhand], **arguments: Any) -> FarmhandError:
     with pytest.raises(FarmhandError) as caught:
         call(tool, **arguments)
     return caught.value
-
-
-@contextmanager
-def sessions(signal: type, count: int = 2) -> Iterator[list[list[Any]]]:
-    """``count`` sessions of the studio, each recording the ``signal``s it receives."""
-    from haywire.core.di.context import get_signal_dispatcher
-    from haywire.core.signals.peer import SignalPeer
-
-    dispatcher = get_signal_dispatcher()
-    seen: list[list[Any]] = [[] for _ in range(count)]
-    peers = [SignalPeer(dispatcher) for _ in range(count)]
-    for peer, received in zip(peers, seen, strict=True):
-        peer.subscribe(signal, received.append)
-    try:
-        yield seen
-    finally:
-        for peer in peers:
-            dispatcher.unregister(peer)
 
 
 def add_lines_above(checkout: Path, page: str) -> None:

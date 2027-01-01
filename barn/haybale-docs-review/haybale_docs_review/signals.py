@@ -59,3 +59,29 @@ class DocsCommentsChanged(Signal):
     cross_session: ClassVar[bool] = True
 
     path: str
+
+
+@dataclass(frozen=True, kw_only=True)
+class DocsPageChanged(Signal):
+    """A page of the site was written: saved from a tab, or changed by the agent's ``edit_page``.
+
+    Cross-session: every session's tab of the page compares the page with the disk again and
+    takes the new text, or, over unsaved changes, marks itself *changed on disk*.
+    ``DocsSiteState.write`` publishes it after each write; a change made outside the studio
+    (an editor, git) reaches the tabs through their watch instead.
+
+    Attributes:
+        path: The page written, its path in the checkout, POSIX
+            (``docs/collaboration/workflow.md``), as ``RevealDocsPage`` names it.
+
+    Example::
+
+        @react_on(DocsPageChanged)
+        def _on_page_changed(self, context: SessionContext, event: DocsPageChanged) -> None:
+            if event.path == self.path:
+                self._check()
+    """
+
+    cross_session: ClassVar[bool] = True
+
+    path: str

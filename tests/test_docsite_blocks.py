@@ -8,7 +8,14 @@ from __future__ import annotations
 import pytest
 
 from conftest import SITE
-from haybale_docs_review.docsite.blocks import Heading, Snippet, outline, split_blocks
+from haybale_docs_review.docsite.blocks import (
+    Heading,
+    Snippet,
+    directive_lines,
+    outline,
+    splice,
+    split_blocks,
+)
 
 pytestmark = pytest.mark.unit
 
@@ -99,3 +106,41 @@ def test_the_outline_holds_the_top_level_headings_with_their_lines() -> None:
         Heading(7, 8, 2, "Setext"),
         Heading(10, 10, 2, "Rules"),
     ]
+
+
+# -- directives and splicing (S4) ----------------------------------------------
+
+
+def test_the_fixture_pages_snippet_line_is_a_directive_line() -> None:
+    text = (SITE / "docs" / "guide" / "page.md").read_text(encoding="utf-8")
+
+    assert directive_lines(text) == {15}
+
+
+def test_the_block_form_is_directive_lines_from_its_opening_to_its_closing_line() -> None:
+    text = 'Before.\n\n--8<--\nsnippets/a.md\nsnippets/b.md\n--8<--\n\n;--8<-- "escaped.md"\n'
+
+    assert directive_lines(text) == {3, 4, 5, 6}
+
+
+def test_a_block_form_left_open_is_its_opening_line_alone() -> None:
+    assert directive_lines("--8<--\nnot closed\n") == {1}
+
+
+def test_a_splice_replaces_only_the_lines_named() -> None:
+    text = "# Title\n\nFirst.\n\nSecond\nparagraph.\n\nLast, no newline"
+
+    spliced = splice(text, {(5, 6): "Second, changed.", (3, 3): "First\nin two lines."})
+
+    assert spliced == "# Title\n\nFirst\nin two lines.\n\nSecond, changed.\n\nLast, no newline"
+
+
+def test_a_splice_of_the_last_line_keeps_its_missing_newline() -> None:
+    assert splice("One.\n\nTwo.", {(3, 3): "Two, changed."}) == "One.\n\nTwo, changed."
+
+
+def test_a_spliced_block_rejoins_the_page_as_it_was_when_unchanged() -> None:
+    text = (SITE / "docs" / "guide" / "page.md").read_text(encoding="utf-8")
+    edits = {(block.start, block.end): block.source for block in split_blocks(text)}
+
+    assert splice(text, edits) == text
