@@ -218,3 +218,104 @@ async def test_a_page_git_tracks_is_not_marked_generated(user: User, repo: Path)
 
     await user.should_not_see(marker="docs-generated")
     await user.should_see(marker="docs-edit-10")
+
+
+# -- the raw mode (6 a) --------------------------------------------------------
+
+
+async def switch(user: User) -> None:
+    user.find(marker="docs-raw-toggle").click()
+    await user.should_see(marker="docs-raw")
+
+
+async def test_the_raw_mode_shows_the_whole_file_front_matter_included(
+    user: User, context: Context, checkout: Path
+) -> None:
+    await draw(user, DocsPageEditor, context, "docs/index.md")
+
+    await switch(user)
+
+    (raw,) = user.find(marker="docs-raw").elements
+    assert raw.value == (checkout / "docs" / "index.md").read_text(encoding="utf-8")
+    assert raw.value.startswith("---\nstatus: current\n")
+    await user.should_not_see(marker="docs-block-6")
+
+
+async def test_a_save_in_the_raw_mode_writes_the_file(user: User, context: Context, checkout: Path) -> None:
+    editor = await draw(user, DocsPageEditor, context, "docs/index.md")
+    await switch(user)
+    text = (
+        (checkout / "docs" / "index.md")
+        .read_text(encoding="utf-8")
+        .replace("status: current", "status: draft")
+    )
+
+    type_into(user, "docs-raw", text)
+    assert editor.wrapper.dirty
+    save(editor, context)
+
+    assert (checkout / "docs" / "index.md").read_text(encoding="utf-8") == text
+    assert not editor.wrapper.dirty
+    (raw,) = user.find(marker="docs-raw").elements
+    assert raw.value == text
+
+
+async def test_the_raw_switch_goes_back_to_the_page(user: User, context: Context) -> None:
+    await draw(user, DocsPageEditor, context, PAGE)
+
+    await switch(user)
+    user.find(marker="docs-raw-toggle").click()
+
+    await user.should_see(marker="docs-block-10")
+    await user.should_not_see(marker="docs-raw")
+
+
+async def switch_with(user: User, marker: str) -> None:
+    user.find(marker="docs-raw-toggle").click()
+    await user.should_see("Save changes before switching?")
+    user.find(marker=marker).click()
+
+
+async def test_switching_with_unsaved_changes_asks_and_discard_drops_them(
+    user: User, context: Context, checkout: Path
+) -> None:
+    before = (checkout / PAGE).read_text(encoding="utf-8")
+    editor = await page_with_a_quote_changed(user, context)
+
+    await switch_with(user, "docs-unsaved-discard")
+
+    await user.should_see(marker="docs-raw")
+    (raw,) = user.find(marker="docs-raw").elements
+    assert raw.value == before
+    assert not editor.wrapper.dirty
+    assert (checkout / PAGE).read_text(encoding="utf-8") == before
+
+
+async def test_switching_with_unsaved_changes_can_save_them_first(
+    user: User, context: Context, checkout: Path
+) -> None:
+    await page_with_a_quote_changed(user, context)
+
+    await switch_with(user, "docs-unsaved-save")
+
+    await user.should_see(marker="docs-raw")
+    assert "A changed quote." in (checkout / PAGE).read_text(encoding="utf-8")
+
+
+async def test_switching_can_be_cancelled(user: User, context: Context) -> None:
+    editor = await page_with_a_quote_changed(user, context)
+
+    await switch_with(user, "docs-unsaved-cancel")
+
+    await user.should_see(marker="docs-editor-10")
+    await user.should_not_see(marker="docs-raw")
+    assert editor.wrapper.dirty
+
+
+async def test_the_raw_mode_of_a_generated_page_is_read_only(user: User, repo: Path) -> None:
+    await draw(user, DocsPageEditor, Context(DocsSiteState()), GENERATED)
+
+    await switch(user)
+
+    (raw,) = user.find(marker="docs-raw").elements
+    assert not raw.enabled

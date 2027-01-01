@@ -136,8 +136,9 @@ class DocsPageEditor(BaseEditor):
     **Editing.** Hover a block and click its pencil, or double-click the block, to edit its
     lines; several blocks may be open at once. Save (Ctrl+S, or the toolbar's save button)
     writes them all to the file, every other line as it was, and the page shows them
-    rendered again; a block's ✕ drops its changes. A tab with unsaved changes is marked, and
-    asks before it closes. A block that embeds a file (`--8<--`) is not edited here, and a
+    rendered again; a block's ✕ drops its changes. The toolbar's raw switch shows the whole
+    file in one editor, front matter included, and back. A tab with unsaved changes is
+    marked, and asks before it closes or switches. A block that embeds a file (`--8<--`) is not edited here, and a
     generated page (one git ignores: a docs build makes it) is read-only.
     """
 
@@ -160,6 +161,9 @@ class DocsPageEditor(BaseEditor):
         # its first line, with the text in its editor.
         self._base = ""
         self._open: dict[int, str] = {}
+        self._raw = False
+        self._raw_text: str | None = None
+        self._raw_editor: Element | None = None
         self._directives: set[int] = set()
         self._generated = False
         self._dark = True
@@ -222,7 +226,7 @@ class DocsPageEditor(BaseEditor):
         self._context = context
         self._rows, self._threads, self._composers, self._bodies = {}, {}, {}, {}
         self._root = self._toolbar = self._outdated = self._column = None
-        self._edit_bar = self._save_button = None
+        self._edit_bar = self._save_button = self._raw_editor = None
         self._beside = self._side = False
         self._dark = "light" not in (context.active_workbench_theme_key or "dark")
         path = self.path
@@ -256,7 +260,10 @@ class DocsPageEditor(BaseEditor):
                 if page is not self._page:
                     self._take(page)
                 self._generated = site.is_generated(path)
-                self._draw_page(site, page)
+                if self._raw:
+                    self._draw_raw(page)
+                else:
+                    self._draw_page(site, page)
         self._draw_edit_bar()
         self._draw_threads()
         line = site.take_line(context.session_id, page.path)
@@ -273,6 +280,8 @@ class DocsPageEditor(BaseEditor):
         self._open = {start: text for start, text in self._open.items() if sources.get(start) == text}
         self._page, self._base = page, page.text
         self._directives = directive_lines(page.text)
+        if self._raw:
+            self._raw_text = page.text
 
     def _draw_page(self, site: DocsSiteState, page: Page) -> None:
         ui.html(f"<style>{PAGE_CSS}</style>", sanitize=False).classes("hidden")
@@ -288,6 +297,27 @@ class DocsPageEditor(BaseEditor):
                 self._outdated = ui.column().classes("w-full gap-1 hw-docs-outdated")
                 for rendered in page.blocks:
                     self._rows[rendered.block.start] = self._draw_block(site, rendered)
+
+    def _draw_raw(self, page: Page) -> None:
+        """The raw mode (6 a): the whole file in one editor; read-only on a generated page."""
+        text = self._raw_text if self._raw_text is not None else page.text
+        with (
+            ui.element("div").classes("hw-cm-isolate w-full").style("flex: 1; min-height: 0; display: flex;")
+        ):
+            editor = (
+                ui.codemirror(
+                    text,
+                    language="Markdown",
+                    theme="vscodeDark" if self._dark else "vscodeLight",
+                    line_wrapping=True,
+                    on_change=lambda e: self._edit_raw(e.value),
+                )
+                .style("flex: 1; min-height: 0; width: 100%; height: 100%;")
+                .mark("docs-raw")
+            )
+            if self._generated:
+                editor.disable()
+        self._raw_editor = editor
 
     def _draw_block(self, site: DocsSiteState, rendered: RenderedBlock) -> Element:
         block = rendered.block
@@ -361,6 +391,13 @@ class DocsPageEditor(BaseEditor):
                 hui.tag("Generated: read-only").tooltip(
                     "git ignores this page: a docs build makes it, and would overwrite an edit"
                 ).mark("docs-generated")
+            if self._raw:
+                tip = "Show the page"
+            else:
+                tip = "Show the whole file (read-only)" if self._generated else "Edit the whole file"
+            hui.toolbar_button(
+                hui.icon.edit_document, is_active=self._raw, tooltip=tip, on_click=self._toggle_raw
+            ).mark("docs-raw-toggle")
             self._save_button = hui.icon_action(
                 hui.icon.save, tooltip="Save", on_click=self._save, command=Save
             ).mark("docs-save")
@@ -411,6 +448,26 @@ class DocsPageEditor(BaseEditor):
         with body:
             self._draw_body(site, rendered)
 
+    async def _toggle_raw(self) -> None:
+        """Switch between the page and the raw mode; with unsaved changes, ask first (decision 1)."""
+        if self._page is None:
+            return
+        if self._dirty():
+            choice = await ask_unsaved(self._root, "Save changes before switching?", "Save & Switch")
+            if choice == "cancel" or (choice == "save" and not self._save()):
+                return
+            if choice == "discard":
+                self._drop()
+        self._raw = not self._raw
+        self._open.clear()
+        self._raw_text = self._base if self._raw else None
+        self.wrapper.redraw()
+
+    def _edit_raw(self, text: Any) -> None:
+        if isinstance(text, str) and self._raw:
+            self._raw_text = text
+            self._changed()
+
     def _edit_block(self, start: int, text: Any) -> None:
         if isinstance(text, str) and start in self._open:
             self._open[start] = text
@@ -421,12 +478,16 @@ class DocsPageEditor(BaseEditor):
         page = self._page
         if page is None:
             return False
+        if self._raw:
+            return self._raw_text is not None and self._raw_text != self._base
         sources = {rendered.block.start: rendered.block.source for rendered in page.blocks}
         return any(text != sources.get(start) for start, text in self._open.items())
 
     def _buffer(self) -> str:
-        """The file as the tab would write it: its text, each open block's lines spliced in."""
+        """The file as the tab would write it: the raw mode's text, or each open block's lines spliced in."""
         page = self._page
+        if self._raw and self._raw_text is not None:
+            return self._raw_text
         if page is None:
             return self._base
         edits = {
@@ -504,6 +565,8 @@ class DocsPageEditor(BaseEditor):
     def _drop(self) -> None:
         """Drop the tab's unsaved changes."""
         self._open.clear()
+        if self._raw:
+            self._raw_text = self._base
         self._changed()
 
     async def handle_close_request(self) -> bool:
@@ -775,7 +838,7 @@ class DocsPageEditor(BaseEditor):
         self._context = None
         self._rows, self._threads, self._composers, self._bodies = {}, {}, {}, {}
         self._page = self._root = self._toolbar = self._outdated = self._column = None
-        self._edit_bar = self._save_button = None
+        self._edit_bar = self._save_button = self._raw_editor = None
         self._beside = self._side = False
         self._draft = None
-        self._open = {}
+        self._open, self._raw_text = {}, None
