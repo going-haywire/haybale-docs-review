@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING
 from nicegui import ui
 
 from haybale_docs_review.docsite.nav import NavEntry, NavLink, NavPage, NavSection
+from haybale_docs_review.docsite.page import Stamp
 from haybale_docs_review.signals import RevealDocsPage
 from haybale_docs_review.states.docs_site_state import DocsSiteState, SiteUnreadable
 from haywire.api.workbench import (
@@ -26,6 +27,9 @@ if TYPE_CHECKING:
 
 _INDENT_PX = 12
 
+BRANCH_WATCH_S = 2.0
+"""How often the menu looks whether ``HEAD`` moved, so the branch it names stays the checkout's."""
+
 
 @editor(
     label="Docs",
@@ -41,6 +45,9 @@ class DocsMenuEditor(BaseEditor):
     fold or unfold it. A link to the web opens in a new browser tab. A page the checkout
     does not have yet (a generated page, before a docs build) is dimmed. Marking and folding
     change the rows in place, so the menu keeps its scroll position.
+
+    Under the site's name: the checkout's folder and the branch it has out, where a save
+    lands; on the default branch, a warning that it does.
     """
 
     def __init__(self, wrapper: EditorWrapper) -> None:
@@ -49,6 +56,8 @@ class DocsMenuEditor(BaseEditor):
         self._folded: set[str] = set()
         self._pages: dict[str, tuple[Element, Element]] = {}
         self._marked: str | None = None
+        self._branch_slot: Element | None = None
+        self._head: Stamp = None
 
     @react_on(SessionContext.active_file)
     def _on_active_file(self, context: SessionContext, event: Signal) -> None:
@@ -59,7 +68,7 @@ class DocsMenuEditor(BaseEditor):
 
     def draw(self, context: SessionContext, container: Element) -> None:
         self._context = context
-        self._pages, self._marked = {}, None
+        self._pages, self._marked, self._branch_slot = {}, None, None
         site_state = context.app_data.get(DocsSiteState)
         with container:
             with ui.column().classes("w-full h-full gap-0"):
@@ -84,11 +93,41 @@ class DocsMenuEditor(BaseEditor):
                         hint=str(site_state.root),
                     ).mark("docs-menu-no-site")
                     return
+                self._branch_slot = ui.column().classes("w-full gap-0 px-2 pb-1")
+                self._draw_branch(site_state)
+                ui.timer(BRANCH_WATCH_S, self._check_branch)
                 shown = self._shown(context, site_state.root)
                 with ui.scroll_area().classes("flex-1 w-full"):
                     with ui.column().classes("w-full gap-0 p-1").mark("docs-menu"):
                         self._draw_entries(site.nav, "", 0)
                 self._mark(shown)
+
+    def _draw_branch(self, site_state: DocsSiteState) -> None:
+        """The checkout and its branch (13 a), and the warning on the default branch."""
+        slot = self._branch_slot
+        if slot is None:
+            return
+        slot.clear()
+        self._head = site_state.head_stamp()
+        branch = site_state.branch()
+        if branch is None:
+            return
+        root = site_state.root
+        with slot:
+            with ui.row().classes("w-full items-center no-wrap gap-1").mark("docs-branch"):
+                ui.icon(hui.icon.folder, size="13px").classes("hw-text-dim")
+                hui.hint(f"{root.name} · {branch.name or 'detached HEAD'}").classes("truncate").tooltip(
+                    str(root)
+                )
+            if branch.default:
+                hui.warning_label(f"{branch.name} is the default branch: a save lands on it").mark(
+                    "docs-branch-warning"
+                )
+
+    def _check_branch(self) -> None:
+        site_state = self._context.app_data.get(DocsSiteState) if self._context is not None else None
+        if site_state is not None and site_state.head_stamp() != self._head:
+            self._draw_branch(site_state)
 
     @staticmethod
     def _shown(context: SessionContext, root: Path) -> str | None:
@@ -179,3 +218,4 @@ class DocsMenuEditor(BaseEditor):
     def cleanup(self) -> None:
         self._context = None
         self._pages, self._marked = {}, None
+        self._branch_slot = None

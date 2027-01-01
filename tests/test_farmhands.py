@@ -9,13 +9,13 @@ from __future__ import annotations
 
 import asyncio
 import json
-from collections.abc import Iterator
-from contextlib import contextmanager
 from pathlib import Path
+from collections.abc import Iterator
 from typing import Any
 
 import pytest
 
+from conftest import GENERATED, sessions
 from haybale_docs_review.docsite.anchors import Anchor
 from haybale_docs_review.farmhands.comments import (
     GetCommentTool,
@@ -23,9 +23,10 @@ from haybale_docs_review.farmhands.comments import (
     ReplyToCommentTool,
     ResolveCommentTool,
 )
-from haybale_docs_review.farmhands.pages import ReadPageTool, RevealPageTool
-from haybale_docs_review.signals import DocsCommentsChanged, RevealDocsPage
+from haybale_docs_review.farmhands.pages import EditPageTool, ReadPageTool, RevealPageTool
+from haybale_docs_review.signals import DocsCommentsChanged, DocsPageChanged, RevealDocsPage
 from haybale_docs_review.states.docs_comments_state import DocsCommentsState
+from haybale_docs_review.states.docs_site_state import DocsSiteState
 from haywire.api.workbench import AccessTier, Farmhand, FarmhandContext, FarmhandError, FarmhandRegistry
 
 pytestmark = [pytest.mark.integration, pytest.mark.timeout(60)]
@@ -56,24 +57,6 @@ def refused(tool: type[Farmhand], **arguments: Any) -> FarmhandError:
     return caught.value
 
 
-@contextmanager
-def sessions(signal: type, count: int = 2) -> Iterator[list[list[Any]]]:
-    """``count`` sessions of the studio, each recording the ``signal``s it receives."""
-    from haywire.core.di.context import get_signal_dispatcher
-    from haywire.core.signals.peer import SignalPeer
-
-    dispatcher = get_signal_dispatcher()
-    seen: list[list[Any]] = [[] for _ in range(count)]
-    peers = [SignalPeer(dispatcher) for _ in range(count)]
-    for peer, received in zip(peers, seen, strict=True):
-        peer.subscribe(signal, received.append)
-    try:
-        yield seen
-    finally:
-        for peer in peers:
-            dispatcher.unregister(peer)
-
-
 def add_lines_above(checkout: Path, page: str) -> None:
     file = checkout / page
     file.write_text(
@@ -93,6 +76,7 @@ def add_lines_above(checkout: Path, page: str) -> None:
         ("reveal_page", AccessTier.VIEW),
         ("reply_to_comment", AccessTier.EDIT),
         ("resolve_comment", AccessTier.EDIT),
+        ("edit_page", AccessTier.EDIT),
     ],
 )
 def test_each_tool_is_registered_named_after_the_library_at_its_tier(
@@ -488,3 +472,186 @@ def test_a_reply_and_a_resolve_tell_every_session_which_page_changed(comments: D
         call(ResolveCommentTool, id=thread.id)
 
     assert seen == [[DocsCommentsChanged(path=PAGE)] * 2] * 2
+
+
+# -- edit_page (9 b) -----------------------------------------------------------
+
+QUOTES_TEXT = "> A quote.\n\n> A second quote."
+
+
+@pytest.fixture
+def site(library_system: Any, checkout: Path) -> Iterator[DocsSiteState]:
+    """The app's own site state, the one the tools reach, on the fixture checkout."""
+    state = FarmhandContext().state(DocsSiteState)
+    yield state
+    state.release("s1", PAGE)
+
+
+def test_edit_page_writes_the_page_and_reports_the_lines(site: DocsSiteState, checkout: Path) -> None:
+    """S4, decision 5: the lines the new text takes, in the page as it is now."""
+    before = (checkout / PAGE).read_text(encoding="utf-8")
+
+    result = call(EditPageTool, page=PAGE, old_text=QUOTES_TEXT, new_text="> One quote\n> in two lines.")
+
+    assert (checkout / PAGE).read_text(encoding="utf-8") == before.replace(
+        QUOTES_TEXT, "> One quote\n> in two lines."
+    )
+    assert result == {
+        "summary": f"{PAGE}: replaced lines 10–12 (3 lines) with 2 lines.",
+        "page": PAGE,
+        "lines": [10, 11],
+        "total_lines": 35,
+        "help": f"Run haybale-docs-review_read_page page={PAGE!r} offset=4 limit=12 to read it back, or "
+        f"haybale-docs-review_reveal_page page={PAGE!r} line=10 to show the person; say what you changed "
+        "with haybale-docs-review_reply_to_comment.",
+    }
+
+
+def test_edit_page_replaces_text_within_a_line(site: DocsSiteState, checkout: Path) -> None:
+    result = call(EditPageTool, page=PAGE, old_text="second quote", new_text="second, longer quote")
+
+    assert "> A second, longer quote." in (checkout / PAGE).read_text(encoding="utf-8")
+    assert result["lines"] == [12, 12]
+    assert result["summary"] == f"{PAGE}: replaced line 12 (1 line) with 1 line."
+
+
+def test_edit_page_with_an_empty_new_text_removes_the_old(site: DocsSiteState, checkout: Path) -> None:
+    result = call(EditPageTool, page=PAGE, old_text="> A second quote.\n\n", new_text="")
+
+    assert "second quote" not in (checkout / PAGE).read_text(encoding="utf-8")
+    assert result["lines"] == [12, 12]
+    assert result["summary"] == f"{PAGE}: replaced lines 12–13 (2 lines) with 0 lines."
+
+
+def test_edit_page_tells_every_session(site: DocsSiteState) -> None:
+    """Design 18.2 a: every open tab of the page takes the new text."""
+    with sessions(DocsPageChanged) as seen:
+        call(EditPageTool, page=PAGE, old_text="A quote.", new_text="A changed quote.")
+
+    assert seen == [[DocsPageChanged(path=PAGE)], [DocsPageChanged(path=PAGE)]]
+
+
+def edit_refused(checkout: Path, page: str, old_text: str, new_text: str = "Changed.") -> FarmhandError:
+    """Run ``edit_page``, expecting it refused, and check it wrote nothing."""
+    files = {
+        file: file.read_bytes()
+        for file in checkout.rglob("*")
+        if file.is_file() and ".git" not in file.parts
+    }
+    error = refused(EditPageTool, page=page, old_text=old_text, new_text=new_text)
+    assert {file: file.read_bytes() for file in files} == files
+    assert error.ids["page"] == page
+    return error
+
+
+@pytest.mark.parametrize("page", ["docs/nope.md", "mkdocs.yml", "snippets/example.py", "../outside.md"])
+def test_edit_page_refuses_what_is_no_page(site: DocsSiteState, checkout: Path, page: str) -> None:
+    assert edit_refused(checkout, page, "anything").code == "page_not_found"
+
+
+def test_edit_page_refuses_a_page_outside_docs_dir(site: DocsSiteState, checkout: Path) -> None:
+    (checkout / "notes").mkdir()
+    (checkout / "notes" / "extra.md").write_text("# Notes\n\nA line.\n", encoding="utf-8")
+
+    error = edit_refused(checkout, "notes/extra.md", "A line.")
+
+    assert error.code == "outside_docs"
+    assert "docs folder, docs" in error.message
+
+
+def test_edit_page_refuses_a_symlink_under_docs_dir_that_leads_out_of_it(
+    site: DocsSiteState, checkout: Path
+) -> None:
+    (checkout / "notes").mkdir()
+    (checkout / "notes" / "extra.md").write_text("# Notes\n\nA line.\n", encoding="utf-8")
+    (checkout / "docs" / "linked.md").symlink_to(checkout / "notes" / "extra.md")
+
+    assert edit_refused(checkout, "docs/linked.md", "A line.").code == "outside_docs"
+
+
+def test_edit_page_refuses_a_page_in_a_hidden_folder(site: DocsSiteState, checkout: Path) -> None:
+    (checkout / "docs" / ".drafts").mkdir()
+    (checkout / "docs" / ".drafts" / "draft.md").write_text("# Draft\n\nA line.\n", encoding="utf-8")
+
+    error = edit_refused(checkout, "docs/.drafts/draft.md", "A line.")
+
+    assert error.code == "outside_docs"
+    assert "hidden folder, .drafts" in error.message
+
+
+def test_edit_page_refuses_a_checkout_without_a_site(site: DocsSiteState, checkout: Path) -> None:
+    (checkout / "mkdocs.yml").unlink()
+
+    assert edit_refused(checkout, PAGE, "A quote.").code == "outside_docs"
+
+
+def test_edit_page_refuses_a_generated_page(site: DocsSiteState, repo: Path) -> None:
+    """Design 5 a; decision 3: git ignores it."""
+    assert edit_refused(repo, GENERATED, "Made by a script.").code == "page_generated"
+
+
+def test_edit_page_refuses_a_page_with_unsaved_changes_in_a_tab(site: DocsSiteState, checkout: Path) -> None:
+    """Design 9.2 a."""
+    site.hold("s1", PAGE)
+
+    error = edit_refused(checkout, PAGE, "A quote.")
+
+    assert error.code == "unsaved_changes"
+    assert "save or discard" in error.help
+
+
+@pytest.mark.parametrize(
+    ("old_text", "new_text", "line"),
+    [
+        ('--8<-- "snippets/example.py:part"', '--8<-- "snippets/other.py"', 15),
+        ("```python\n--8<--", "```python\n;--8<--", 15),
+        ("A paragraph line", '--8<-- "snippets/example.py"\nA paragraph line', 7),
+        ("```python\n", "```python ", 15),
+    ],
+    ids=["on-the-line", "across-it", "in-new-text", "joining-it-to-the-line-before"],
+)
+def test_edit_page_refuses_to_touch_a_snippet_line(
+    site: DocsSiteState, checkout: Path, old_text: str, new_text: str, line: int
+) -> None:
+    """Design 9.3 a: a ``--8<--`` line is never written, nor made."""
+    error = edit_refused(checkout, PAGE, old_text, new_text)
+
+    assert error.code == "snippet_line"
+    assert error.ids["line"] == str(line)
+
+
+def test_edit_page_refuses_the_block_forms_list_of_files(site: DocsSiteState, checkout: Path) -> None:
+    file = checkout / "docs" / "guide" / "index.md"
+    file.write_text("# Guide\n\n--8<--\nsnippets/example.py\n--8<--\n", encoding="utf-8")
+
+    error = edit_refused(checkout, "docs/guide/index.md", "snippets/example.py", "snippets/other.py")
+
+    assert (error.code, error.ids["line"]) == ("snippet_line", "4")
+
+
+@pytest.mark.parametrize(
+    ("old_text", "new_text", "code"),
+    [
+        ("", "Something.", "empty_text"),
+        ("Not on the page.", "Something.", "old_text_not_found"),
+        ("A quote.", "A quote.", "no_change"),
+    ],
+)
+def test_edit_page_refuses_an_old_text_it_cannot_use(
+    site: DocsSiteState, checkout: Path, old_text: str, new_text: str, code: str
+) -> None:
+    assert edit_refused(checkout, PAGE, old_text, new_text).code == code
+
+
+def test_edit_page_refuses_an_old_text_found_more_than_once(site: DocsSiteState, checkout: Path) -> None:
+    error = edit_refused(checkout, PAGE, "> A ")
+
+    assert (error.code, error.ids["count"]) == ("old_text_not_unique", "2")
+
+
+def test_overlapping_occurrences_count_as_more_than_once(site: DocsSiteState, checkout: Path) -> None:
+    (checkout / "docs" / "guide" / "index.md").write_text("# Guide\n\naaa\n", encoding="utf-8")
+
+    error = edit_refused(checkout, "docs/guide/index.md", "aa")
+
+    assert (error.code, error.ids["count"]) == ("old_text_not_unique", "2")

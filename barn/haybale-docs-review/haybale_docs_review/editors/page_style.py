@@ -3,7 +3,8 @@
 ``hw-doc`` (the studio's style for rendered Markdown) sets text, headings, code and inline
 code; this adds what the site's extensions emit and ``ui.markdown`` never does: admonitions,
 ``details``, tables, task lists, heading permalinks; and the block gutter with its comment
-button, the threads beside the blocks and the outdated ones above them. The threads' column
+and edit buttons, a block open in its editor, the threads beside the blocks and the outdated
+ones above them. The threads' column
 beside the blocks takes room only while the page column has ``WITH_SIDE_CLASS``: a page with no
 thread beside a block keeps its whole width for the text. Scoped under
 ``.hw-docs-page``, the page editor's own class, written twice: the shell colours every element
@@ -16,6 +17,8 @@ from __future__ import annotations
 
 PAGE_CLASS = "hw-docs-page"
 WITH_SIDE_CLASS = "hw-docs-with-side"
+CHANGED_CLASS = "hw-docs-changed"
+"""A block's bar with this class marks the block as changed since the last commit."""
 _SCOPE = f".{PAGE_CLASS}.{PAGE_CLASS}"
 
 _ADMONITION_TONES = {
@@ -57,10 +60,23 @@ PAGE_CSS = f"""
 {_SCOPE} .hw-docs-block:hover .hw-docs-gutter, {_SCOPE} .hw-docs-block:hover .hw-docs-gutter * {{
   color: var(--hw-text-muted);
 }}
-/* The comment button: quiet until its block is hovered or it has the keyboard's focus. */
-{_SCOPE} .hw-docs-block .hw-docs-comment {{ visibility: hidden; margin-top: 2px; }}
-{_SCOPE} .hw-docs-block:hover .hw-docs-comment,
-{_SCOPE} .hw-docs-block .hw-docs-comment:focus-visible {{ visibility: visible; }}
+/* The comment and edit buttons: quiet until their block is hovered or one has the keyboard's focus. */
+{_SCOPE} .hw-docs-block .hw-docs-comment, {_SCOPE} .hw-docs-block .hw-docs-edit {{
+  visibility: hidden; margin-top: 2px;
+}}
+{_SCOPE} .hw-docs-block:hover .hw-docs-comment, {_SCOPE} .hw-docs-block:hover .hw-docs-edit,
+{_SCOPE} .hw-docs-block .hw-docs-comment:focus-visible,
+{_SCOPE} .hw-docs-block .hw-docs-edit:focus-visible {{ visibility: visible; }}
+/* The bar beside a block that differs from the last commit; room kept for it on every block. */
+{_SCOPE} .hw-docs-block .hw-docs-bar {{
+  width: 3px; flex-shrink: 0; align-self: stretch; margin: 3px 6px 3px 0; border-radius: 2px;
+}}
+{_SCOPE} .hw-docs-block .hw-docs-bar.{CHANGED_CLASS} {{ background: var(--hw-info); }}
+/* A block open for editing: its lines in an editor as high as they are. */
+{_SCOPE} .hw-docs-block .hw-docs-editing {{ padding: 2px 0 4px; }}
+{_SCOPE} .hw-docs-block .hw-docs-cm {{
+  min-height: 1.6em; border: 1px solid var(--hw-border); border-radius: 3px; overflow: hidden;
+}}
 /* The threads' column: up to 18rem, less in a narrow tab, and none while no thread sits beside a block. */
 {_SCOPE} .hw-docs-block .hw-docs-side {{
   width: clamp(12rem, 30%, 18rem); flex-shrink: 0; padding: 2px 0 2px 0.75rem;
