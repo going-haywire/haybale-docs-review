@@ -562,3 +562,46 @@ async def test_the_tabs_own_save_comes_back_as_no_change(
         await user.should_see("A changed quote.")
         await user.should_not_see(marker="docs-changed-on-disk")
     assert not editor.wrapper.dirty
+
+
+@pytest.mark.integration
+async def test_the_agents_edit_shows_in_an_open_tab_marked(
+    user: User, library_system: Any, repo: Path
+) -> None:
+    """Design 9 b: ``edit_page`` writes at once, and every open tab of the page shows it."""
+    from haybale_docs_review.farmhands.pages import EditPageTool
+    from haybale_docs_review.states.docs_comments_state import DocsCommentsState
+    from haywire.api.workbench import FarmhandContext
+
+    tools = FarmhandContext()
+    context = Context(tools.state(DocsSiteState), tools.state(DocsCommentsState))
+    editor = await draw(user, DocsPageEditor, context, PAGE)
+    with tab_hears(editor, context):
+        await EditPageTool().run(
+            FarmhandContext(), page=PAGE, old_text="A quote.", new_text="An agent's quote."
+        )
+
+        await user.should_see("An agent's quote.")
+    assert is_marked(user, 10)
+
+
+@pytest.mark.integration
+async def test_the_agents_edit_is_refused_while_the_tab_has_unsaved_changes(
+    user: User, shared_context: Context, checkout: Path
+) -> None:
+    from haybale_docs_review.farmhands.pages import EditPageTool
+    from haywire.api.workbench import FarmhandContext, FarmhandError
+
+    editor = await page_with_a_quote_changed(user, shared_context)
+    before = (checkout / PAGE).read_text(encoding="utf-8")
+
+    with pytest.raises(FarmhandError) as refused:
+        await EditPageTool().run(
+            FarmhandContext(), page=PAGE, old_text="## Second part", new_text="## Part two"
+        )
+
+    assert refused.value.code == "unsaved_changes"
+    assert (checkout / PAGE).read_text(encoding="utf-8") == before
+    save(editor, shared_context)
+    await EditPageTool().run(FarmhandContext(), page=PAGE, old_text="## Second part", new_text="## Part two")
+    assert "## Part two" in (checkout / PAGE).read_text(encoding="utf-8")

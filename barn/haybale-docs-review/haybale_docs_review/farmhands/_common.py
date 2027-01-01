@@ -17,6 +17,7 @@ GET_COMMENT = f"{LIBRARY}_get_comment"
 READ_PAGE = f"{LIBRARY}_read_page"
 REVEAL_PAGE = f"{LIBRARY}_reveal_page"
 REPLY_TO_COMMENT = f"{LIBRARY}_reply_to_comment"
+EDIT_PAGE = f"{LIBRARY}_edit_page"
 RESOLVE_COMMENT = f"{LIBRARY}_resolve_comment"
 
 Found = Literal["quote", "heading", "outdated", "unplaced"]

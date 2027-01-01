@@ -337,6 +337,7 @@ class DocsSiteState(AppState):
         root = self.root
         with self._lock:
             if self._repo is None or self._repo[0] != root:
+                self._forget_git()
                 self._repo = (root, git.find_repo(root))
             return self._repo[1]
 
